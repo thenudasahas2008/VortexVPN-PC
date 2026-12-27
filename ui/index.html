@@ -20,7 +20,7 @@
         </div>
         <div class="brand-text" data-tauri-drag-region>
           <span class="brand-name">VortexVPN</span>
-          <span class="brand-tag">v1.0.25</span>
+          <span class="brand-tag">v1.0.26</span>
         </div>
       </div>
 
@@ -522,15 +522,15 @@
               <div class="field-group">
                 <label for="set-mtu">Packet Size (MTU)</label>
                 <select id="set-mtu" class="input-control">
-                  <option value="4096">4096 — Auto Jumbo (Recommended — Instant Full Speed Download &amp; Upload)</option>
-                  <option value="9000">9000 — Max Jumbo (Extreme Steam / IDM Throughput)</option>
-                  <option value="1500">1500 — Standard</option>
-                  <option value="1280">1280 — Strict Compatibility</option>
+                  <option value="1500">1500 — Standard (Recommended — Fast &amp; Stable Discord, Games &amp; Browsers)</option>
+                  <option value="1420">1420 — WireGuard / Strict Carrier Friendly</option>
+                  <option value="1280">1280 — Maximum Compatibility</option>
+                  <option value="4096">4096 — Jumbo Frame (Experimental — May break Discord/Games)</option>
                 </select>
               </div>
 
               <label class="switch-row" for="set-strict-route">
-                <span><strong>Strict System Routing</strong><small>Optional OS route lock (leave OFF when Kill Switch is active for maximum speed)</small></span>
+                <span><strong>Strict System Routing</strong><small>Locks Windows DNS &amp; default route cleanly into TUN (Recommended ON)</small></span>
                 <input id="set-strict-route" type="checkbox" switch>
               </label>
 
@@ -566,8 +566,8 @@
               <div class="field-group">
                 <label for="set-dns-preset">Remote DNS Provider</label>
                 <select id="set-dns-preset" class="input-control">
-                  <option value="cloudflare">Cloudflare (1.1.1.1 Fast TCP — Unfiltered &amp; Lowest Ping)</option>
-                  <option value="cloudflare_doh">Cloudflare DoH (1.1.1.1 HTTPS)</option>
+                  <option value="cloudflare_doh">Cloudflare DoH (1.1.1.1 HTTPS — Recommended)</option>
+                  <option value="cloudflare">Cloudflare (1.1.1.1 Fast TCP)</option>
                   <option value="google">Google (8.8.8.8 Fast TCP)</option>
                   <option value="quad9">Quad9 (9.9.9.9 DoH)</option>
                   <option value="adguard">AdGuard DNS (Ad-blocking DoH)</option>
@@ -630,7 +630,7 @@
                   </div>
                 </div>
                 <div class="settings-col">
-                  <div id="update-status-box" class="site-check-result">App v1.0.25 • Ready to check GitHub Releases.</div>
+                  <div id="update-status-box" class="site-check-result">App v1.0.26 • Ready to check GitHub Releases.</div>
                   <div id="upd-settings-progress" class="upd-progress-card" hidden>
                     <div class="upd-progress-head">
                       <span class="upd-progress-stage"><span class="upd-spinner" aria-hidden="true"></span><span id="upd-set-label">Preparing update...</span></span>

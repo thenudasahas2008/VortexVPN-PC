@@ -314,7 +314,9 @@ pub fn build_sing_box_config_with_interface(
     let mut inbounds = Vec::new();
     if mode == RoutingMode::Tun {
         let mut tun_addrs = vec![Value::String("172.24.0.1/30".into())];
-        tun_addrs.push(Value::String("fd24:dcba:9876::1/126".into()));
+        if !settings.block_ipv6 {
+            tun_addrs.push(Value::String("fd24:dcba:9876::1/126".into()));
+        }
         inbounds.push(json!({
             "type": "tun",
             "tag": "tun-in",
@@ -341,7 +343,7 @@ pub fn build_sing_box_config_with_interface(
     let bypass_domains = normalize_domain_list(&settings.direct_bypass_domains);
 
     let mut route_rules = vec![
-        json!({ "action": "sniff", "timeout": "60ms" }),
+        json!({ "action": "sniff" }),
         json!({ "protocol": "dns", "action": "hijack-dns" }),
     ];
     if settings.optimize_web_quic {
@@ -455,7 +457,10 @@ pub fn build_sing_box_config_with_interface(
     } else {
         "direct-dns"
     };
-    let mut dns_rules = vec![json!({ "clash_mode": "direct", "server": "direct-dns" })];
+    let mut dns_rules = vec![
+        json!({ "clash_mode": "direct", "server": "direct-dns" }),
+        json!({ "domain_suffix": ["lan", "local", "arpa"], "server": "direct-dns" }),
+    ];
     if !priority_domains.is_empty() {
         dns_rules.push(json!({
             "domain_suffix": priority_domains,
@@ -468,6 +473,7 @@ pub fn build_sing_box_config_with_interface(
             "server": "direct-dns"
         }));
     }
+    let _ = direct_ip;
     config.insert(
         "dns".into(),
         json!({
@@ -475,14 +481,13 @@ pub fn build_sing_box_config_with_interface(
                 remote_dns_obj,
                 {
                     "tag": "unfiltered-dns",
-                    "type": "tcp",
+                    "type": "https",
                     "server": "1.1.1.1",
                     "detour": "proxy"
                 },
                 {
                     "tag": "direct-dns",
-                    "type": "udp",
-                    "server": direct_ip
+                    "type": "local"
                 }
             ],
             "rules": dns_rules,
@@ -500,7 +505,7 @@ pub fn build_sing_box_config_with_interface(
     route_obj.insert("rules".into(), Value::Array(route_rules));
     route_obj.insert(
         "default_domain_resolver".into(),
-        json!({ "server": "direct-dns" }),
+        Value::String("direct-dns".into()),
     );
     route_obj.insert("final".into(), Value::String("proxy".into()));
     route_obj.insert("auto_detect_interface".into(), Value::Bool(true));

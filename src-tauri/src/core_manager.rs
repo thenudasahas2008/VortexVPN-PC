@@ -450,6 +450,14 @@ impl CoreState {
             .map(|d| d.as_secs())
             .unwrap_or(0);
         let tun_up = settings.routing_mode == RoutingMode::Tun;
+        let conflict_warning = if competing.is_empty() {
+            None
+        } else {
+            Some(format!(
+                "Another VPN ({}) is running and hijacking Windows routes! Close it or Discord, games & browsers will stall.",
+                competing.join(", ")
+            ))
+        };
 
         {
             let mut t = self.telemetry.write().await;
@@ -458,7 +466,7 @@ impl CoreState {
             t.tun_interface_up = tun_up;
             t.connected_since_epoch = Some(now_epoch);
             t.last_error = None;
-            t.tunnel_warning = None;
+            t.tunnel_warning = conflict_warning;
         }
         self.emit_telemetry(app).await;
         self.push_log(Some(app), "Tunnel connected and active").await;

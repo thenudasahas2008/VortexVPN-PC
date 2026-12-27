@@ -1088,7 +1088,7 @@ async function init() {
       ...state.settings,
       routing_mode: $("set-routing-mode").value,
       tun_stack: $("set-tun-stack").value,
-      mtu: Number($("set-mtu").value) || 4096,
+      mtu: Number($("set-mtu").value) || 1500,
       strict_route: $("set-strict-route").checked,
       endpoint_independent_nat: $("set-fullcone-nat").checked,
       block_ipv6: $("set-block-ipv6").checked,
