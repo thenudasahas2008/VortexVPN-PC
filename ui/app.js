@@ -22,7 +22,19 @@ const state = {
   deleteTargetId: null,
   uptimeTimer: null,
   pollTimer: null,
+  pingingIds: new Set(),
+  lastRenderedPhase: null,
+  lastRenderedProfileId: null,
 };
+
+function getPingVisual(latencyMs, isMeasuring = false) {
+  if (isMeasuring) return { text: "... ms", cls: "ping-testing" };
+  if (latencyMs != null) {
+    const cls = latencyMs < 120 ? "ping-good" : latencyMs < 260 ? "ping-mid" : "ping-bad";
+    return { text: `${latencyMs} ms`, cls };
+  }
+  return { text: "-- ms", cls: "" };
+}
 
 function $(id) {
   return document.getElementById(id);
@@ -242,8 +254,24 @@ function renderTelemetry() {
 
   $("meta-uptime").textContent = formatDuration(t.connected_since_epoch);
   $("meta-exit-ip").textContent = t.exit_ip || "--.--.--.--";
-  $("meta-ping").textContent = t.ping_ms != null ? `${t.ping_ms} ms` : "-- ms";
+  const heroPing = getPingVisual(
+    t.ping_ms,
+    t.phase === "connecting" || t.phase === "reconnecting" || (t.phase === "connected" && t.ping_ms == null)
+  );
+  const metaPingEl = $("meta-ping");
+  if (metaPingEl) {
+    metaPingEl.textContent = heroPing.text;
+    metaPingEl.className = heroPing.cls;
+  }
   $("meta-drops").textContent = String(t.reconnect_count || 0);
+
+  if (t.phase === "connected" && t.profile_id && t.ping_ms != null) {
+    const pill = document.querySelector(`[data-ping-pill="${t.profile_id}"]`);
+    if (pill) {
+      pill.textContent = heroPing.text;
+      pill.className = `ping-pill ${heroPing.cls}`;
+    }
+  }
 
   const dlMbps = formatMbps(t.down_bps || 0);
   const ulMbps = formatMbps(t.up_bps || 0);
@@ -259,6 +287,10 @@ function renderTelemetry() {
 
   if (t.phase === "connected") {
     pushChartSample(t.down_bps || 0, t.up_bps || 0);
+  }
+
+  if (t.phase !== state.lastRenderedPhase || (t.profile_id || null) !== state.lastRenderedProfileId) {
+    renderProfiles();
   }
 }
 
@@ -278,7 +310,9 @@ function renderProfiles() {
     state.profiles.forEach((p) => {
       const opt = document.createElement("option");
       opt.value = p.id;
-      const lat = p.latency_ms != null ? ` (${p.latency_ms}ms)` : "";
+      const isLiveOpt = state.telemetry?.phase === "connected" && state.telemetry?.profile_id === p.id;
+      const optMs = isLiveOpt && state.telemetry?.ping_ms != null ? state.telemetry.ping_ms : p.latency_ms;
+      const lat = optMs != null ? ` (${optMs} ms)` : "";
       opt.textContent = `[${p.protocol.toUpperCase()}] ${p.name}${lat}`;
       if (p.id === curId) opt.selected = true;
       sel.appendChild(opt);
@@ -308,6 +342,8 @@ function renderProfiles() {
   }
 
   const phaseNow = state.telemetry?.phase || "disconnected";
+  state.lastRenderedPhase = phaseNow;
+  state.lastRenderedProfileId = state.telemetry?.profile_id || null;
   const connectedId = phaseNow === "connected" ? state.telemetry.profile_id : null;
   const connectingId = (phaseNow === "connecting" || phaseNow === "reconnecting") ? state.telemetry.profile_id : null;
   container.innerHTML = items
@@ -316,12 +352,11 @@ function renderProfiles() {
       const isActive = p.id === connectedId;
       const isBusy = p.id === connectingId;
       const udpOk = p.protocol !== "ssh";
-      let pingClass = "";
-      let pingTxt = "-- ms";
-      if (p.latency_ms != null) {
-        pingTxt = `${p.latency_ms} ms`;
-        pingClass = p.latency_ms < 120 ? "ping-good" : p.latency_ms < 260 ? "ping-mid" : "ping-bad";
-      }
+      const liveLatency = isActive && state.telemetry?.ping_ms != null ? state.telemetry.ping_ms : p.latency_ms;
+      const { cls: pingClass, text: pingTxt } = getPingVisual(
+        liveLatency,
+        state.pingingIds.has(p.id) || (isBusy && liveLatency == null)
+      );
       const badgeHtml = isActive
         ? `<span class="sel-tag sel-active">Active</span>`
         : isBusy
@@ -343,7 +378,7 @@ function renderProfiles() {
           <div class="profile-sub">${escapeHtml(p.server)}:${p.port} ${p.transport ? `• ${escapeHtml(p.transport)}` : ""} ${p.sni ? `• SNI: ${escapeHtml(p.sni)}` : ""} • ${escapeHtml(p.source_group)}</div>
         </div>
         <div class="profile-actions">
-          <span class="ping-pill ${pingClass}">${pingTxt}</span>
+          <span class="ping-pill ${pingClass}" data-ping-pill="${p.id}">${pingTxt}</span>
           <button type="button" class="${btnClass}" data-act="connect" data-id="${p.id}" ${isBusy ? "disabled" : ""}>${btnLabel}</button>
           <button type="button" class="btn-secondary btn-sm" data-act="edit" data-id="${p.id}">Tune</button>
           <button type="button" class="btn-danger btn-sm" data-act="delete" data-id="${p.id}">Del</button>
@@ -447,6 +482,13 @@ async function handleConnectToggle(explicitProfileId = null) {
   if ((!explicitProfileId || (explicitProfileId === activeId && phase === "connected")) &&
       (phase === "connected" || phase === "connecting" || phase === "reconnecting")) {
     connectTransitionBusy = true;
+    if (state.telemetry) {
+      state.telemetry.phase = "disconnecting";
+      state.telemetry.up_bps = 0;
+      state.telemetry.down_bps = 0;
+    }
+    renderTelemetry();
+    renderProfiles();
     try {
       state.telemetry = await invoke("disconnect_vpn");
       renderTelemetry();
@@ -456,6 +498,7 @@ async function handleConnectToggle(explicitProfileId = null) {
       showToast(String(e), "err");
     } finally {
       connectTransitionBusy = false;
+      renderProfiles();
     }
     return;
   }
@@ -574,30 +617,34 @@ function setupModalCloseHandlers() {
   });
 }
 
+function mergePingResults(results) {
+  const map = new Map((results || []).map((r) => [r.id, r]));
+  state.profiles = state.profiles.map((p) => {
+    state.pingingIds.delete(p.id);
+    const hit = map.get(p.id);
+    return hit ? { ...p, latency_ms: hit.latency_ms, last_tested_at: hit.tested_at } : p;
+  });
+  renderProfiles();
+  renderTelemetry();
+}
+
+function applyImportedProfilesState(profiles) {
+  const prevIds = new Set(state.profiles.map((p) => p.id));
+  state.profiles = profiles;
+  if (state.settings && !state.settings.selected_profile_id && profiles[0]) {
+    state.settings.selected_profile_id = profiles[0].id;
+  }
+  profiles.forEach((p) => {
+    if (!prevIds.has(p.id) || p.latency_ms == null) {
+      state.pingingIds.add(p.id);
+    }
+  });
+  renderProfiles();
+  renderTelemetry();
+}
+
 async function init() {
   setupModalCloseHandlers();
-
-  function applyTheme(themeId) {
-  const valid = ["ocean_cyber", "midnight_purple", "emerald_matrix", "crimson_stealth", "arctic_slate"];
-  const chosen = valid.includes(themeId) ? themeId : "ocean_cyber";
-  document.documentElement.setAttribute("data-theme", chosen);
-  document.querySelectorAll("#theme-picker-grid .theme-card").forEach((btn) => {
-    btn.classList.toggle("active", btn.dataset.themeId === chosen);
-  });
-}
-
-function getActiveServerContext() {
-  const t = state.telemetry;
-  const isConn = t?.phase === "connected";
-  const prof = state.profiles.find((p) => p.id === (t?.profile_id || state.settings?.selected_profile_id));
-  if (isConn && prof) {
-    return `Server: ${prof.name} (${prof.server}:${prof.port})`;
-  }
-  if (prof) {
-    return `Selected: ${prof.name} (${prof.server}:${prof.port}) • Disconnected`;
-  }
-  return "Direct ISP (No VPN Connected)";
-}
 
 // Navigation buttons
   document.querySelectorAll(".nav-item").forEach((btn) => {
@@ -621,7 +668,15 @@ function getActiveServerContext() {
   appWindow.onResized(syncMaximizeIcon);
   syncMaximizeIcon();
   $("btn-close").addEventListener("click", () => appWindow.close());
-  $("btn-sidebar-quit").addEventListener("click", () => invoke("quit_app"));
+  $("btn-sidebar-quit").addEventListener("click", () => {
+    const qBtn = $("btn-sidebar-quit");
+    qBtn.disabled = true;
+    qBtn.textContent = "Closing...";
+    invoke("quit_app").catch(() => {
+      qBtn.disabled = false;
+      qBtn.textContent = "Quit & Disconnect";
+    });
+  });
 
   $("btn-admin-pill").addEventListener("click", async () => {
     if (!state.telemetry?.is_admin) {
@@ -675,11 +730,9 @@ function getActiveServerContext() {
         showToast("Clipboard is empty", "err");
         return;
       }
-      state.profiles = await invoke("import_configs", { rawText: txt, groupName: "Clipboard" });
-      state.settings = (await invoke("get_bootstrap_state")).settings;
-      renderProfiles();
-      renderTelemetry();
-      showToast("Imported from clipboard");
+      const updated = await invoke("import_configs", { rawText: txt, groupName: "Clipboard" });
+      applyImportedProfilesState(updated);
+      showToast("Imported from clipboard — measuring ping...");
     } catch (e) {
       showToast(`Clipboard import failed: ${e}`, "err");
     }
@@ -689,11 +742,9 @@ function getActiveServerContext() {
     if (!file) return;
     try {
       const txt = await file.text();
-      state.profiles = await invoke("import_configs", { rawText: txt, groupName: file.name });
-      state.settings = (await invoke("get_bootstrap_state")).settings;
-      renderProfiles();
-      renderTelemetry();
-      showToast(`Imported from ${file.name}`);
+      const updated = await invoke("import_configs", { rawText: txt, groupName: file.name });
+      applyImportedProfilesState(updated);
+      showToast(`Imported from ${file.name} — measuring ping...`);
     } catch (err) {
       showToast(String(err), "err");
     } finally {
@@ -706,12 +757,10 @@ function getActiveServerContext() {
     const raw = $("imp-text").value;
     const grp = $("imp-group").value;
     try {
-      state.profiles = await invoke("import_configs", { rawText: raw, groupName: grp });
-      state.settings = (await invoke("get_bootstrap_state")).settings;
+      const updated = await invoke("import_configs", { rawText: raw, groupName: grp });
       $("dlg-import").close();
-      renderProfiles();
-      renderTelemetry();
-      showToast("Configs imported successfully");
+      applyImportedProfilesState(updated);
+      showToast("Configs imported — measuring ping...");
     } catch (err) {
       showToast(String(err), "err");
     }
@@ -722,12 +771,10 @@ function getActiveServerContext() {
     const url = $("sub-url").value;
     const grp = $("sub-group").value;
     try {
-      state.profiles = await invoke("import_subscription_url", { url, groupName: grp });
-      state.settings = (await invoke("get_bootstrap_state")).settings;
+      const updated = await invoke("import_subscription_url", { url, groupName: grp });
       $("dlg-sub").close();
-      renderProfiles();
-      renderTelemetry();
-      showToast("Subscription imported");
+      applyImportedProfilesState(updated);
+      showToast("Subscription imported — measuring ping...");
     } catch (err) {
       showToast(String(err), "err");
     }
@@ -776,16 +823,15 @@ function getActiveServerContext() {
     const btn = $("btn-ping-all");
     btn.disabled = true;
     btn.textContent = "Pinging...";
+    state.profiles.forEach((p) => state.pingingIds.add(p.id));
+    renderProfiles();
     try {
       const results = await invoke("ping_all_profiles");
-      const map = new Map(results.map((r) => [r.id, r]));
-      state.profiles = state.profiles.map((p) => {
-        const hit = map.get(p.id);
-        return hit ? { ...p, latency_ms: hit.latency_ms, last_tested_at: hit.tested_at } : p;
-      });
-      renderProfiles();
+      mergePingResults(results);
       showToast(`Pinged ${results.length} node(s)`);
     } catch (err) {
+      state.pingingIds.clear();
+      renderProfiles();
       showToast(String(err), "err");
     } finally {
       btn.disabled = false;
@@ -1311,6 +1357,9 @@ function getActiveServerContext() {
     state.telemetry = ev.payload;
     renderTelemetry();
   });
+  await listen("vpn://profiles-pinged", (ev) => {
+    mergePingResults(Array.isArray(ev.payload) ? ev.payload : []);
+  });
   await listen("vpn://error", (ev) => {
     showToast(String(ev.payload), "err");
   });
@@ -1349,6 +1398,18 @@ function getActiveServerContext() {
   renderProfiles();
   renderTelemetry();
   renderSpeedtestHistory();
+
+  // Auto-ping any unmeasured profiles right after startup so ms badges light up like NetMod
+  if (state.profiles.some((p) => p.latency_ms == null)) {
+    state.profiles.filter((p) => p.latency_ms == null).forEach((p) => state.pingingIds.add(p.id));
+    renderProfiles();
+    invoke("ping_all_profiles")
+      .then((results) => mergePingResults(results))
+      .catch(() => {
+        state.pingingIds.clear();
+        renderProfiles();
+      });
+  }
 
   // Keep uptime clock & monitor table fresh
   state.uptimeTimer = setInterval(() => {

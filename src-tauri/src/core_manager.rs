@@ -550,17 +550,24 @@ impl CoreState {
             }
         });
 
-        // Immediate end-to-end tunnel probe at startup (surfaces TLS/handshake issues right away)
+            // Immediate end-to-end tunnel probe at startup + early warmup retry so Ping pill lights up fast
         let state_probe = Arc::clone(&self);
         let app_probe = app.clone();
         tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(450)).await;
-            if *state_probe.session_generation.lock().await != gen {
-                return;
+            for delay_ms in [280u64, 950u64] {
+                tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                if *state_probe.session_generation.lock().await != gen
+                    || !*state_probe.desired_connected.read().await
+                {
+                    return;
+                }
+                let clash_port = *state_probe.active_clash_port.read().await;
+                let ok = state_probe.poll_proxy_delay(clash_port).await;
+                state_probe.emit_telemetry(&app_probe).await;
+                if ok {
+                    return;
+                }
             }
-            let clash_port = *state_probe.active_clash_port.read().await;
-            state_probe.poll_proxy_delay(clash_port).await;
-            state_probe.emit_telemetry(&app_probe).await;
         });
 
         let mut tick: u64 = 0;
@@ -903,8 +910,31 @@ impl CoreState {
 
     pub async fn ping_all_profiles(&self) -> Vec<ProfilePingResult> {
         let list = self.profiles.read().await.clone();
-        let mut handles = Vec::with_capacity(list.len());
-        for p in list {
+        self.ping_profile_subset(list).await
+    }
+
+    pub async fn ping_profiles_by_ids(&self, ids: &[String]) -> Vec<ProfilePingResult> {
+        if ids.is_empty() {
+            return Vec::new();
+        }
+        let id_set: std::collections::HashSet<&str> = ids.iter().map(|s| s.as_str()).collect();
+        let targets: Vec<VpnProfile> = self
+            .profiles
+            .read()
+            .await
+            .iter()
+            .filter(|p| id_set.contains(p.id.as_str()))
+            .cloned()
+            .collect();
+        self.ping_profile_subset(targets).await
+    }
+
+    async fn ping_profile_subset(&self, targets: Vec<VpnProfile>) -> Vec<ProfilePingResult> {
+        if targets.is_empty() {
+            return Vec::new();
+        }
+        let mut handles = Vec::with_capacity(targets.len());
+        for p in targets {
             handles.push(tokio::spawn(async move {
                 let rtt = measure_tcp_rtt(&p.server, p.port).await;
                 ProfilePingResult {
@@ -920,7 +950,6 @@ impl CoreState {
                 results.push(r);
             }
         }
-        // Persist updated latencies
         let mut guard = self.profiles.write().await;
         for r in &results {
             if let Some(p) = guard.iter_mut().find(|x| x.id == r.id) {
@@ -958,14 +987,19 @@ async fn measure_tcp_rtt(host: &str, port: u16) -> Option<u32> {
         return None;
     }
     let target = format!("{}:{port}", host.trim());
-    let mut samples = Vec::new();
-    for _ in 0..2 {
-        let start = Instant::now();
-        if let Ok(Ok(_)) = tokio::time::timeout(Duration::from_millis(2500), TcpStream::connect(&target)).await {
-            samples.push(start.elapsed().as_millis() as u32);
+    let first_start = Instant::now();
+    let Ok(Ok(_)) = tokio::time::timeout(Duration::from_millis(1500), TcpStream::connect(&target)).await else {
+        return None;
+    };
+    let mut best = first_start.elapsed().as_millis().max(1) as u32;
+    let second_start = Instant::now();
+    if let Ok(Ok(_)) = tokio::time::timeout(Duration::from_millis(1200), TcpStream::connect(&target)).await {
+        let second = second_start.elapsed().as_millis().max(1) as u32;
+        if second < best {
+            best = second;
         }
     }
-    samples.into_iter().min()
+    Some(best)
 }
 
 fn strip_ansi_codes(input: &str) -> String {

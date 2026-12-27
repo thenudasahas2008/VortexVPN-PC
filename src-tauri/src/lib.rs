@@ -174,6 +174,7 @@ async fn import_configs(
         .unwrap_or_else(|| "Imported".to_string());
     let imported = parser::parse_import_text(&raw_text, &grp)?;
     let count = imported.len();
+    let imported_ids: Vec<String> = imported.iter().map(|p| p.id.clone()).collect();
 
     let all_profiles = {
         let mut guard = core.0.profiles.write().await;
@@ -192,6 +193,16 @@ async fn import_configs(
             }
         }
     }
+
+    // Automatically measure ping for newly imported nodes (NetMod-style live ms badge)
+    let core_ping = Arc::clone(&core.0);
+    let app_ping = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let results = core_ping.ping_profiles_by_ids(&imported_ids).await;
+        if !results.is_empty() {
+            let _ = app_ping.emit("vpn://profiles-pinged", results);
+        }
+    });
 
     core.0
         .push_log(Some(&app), format!("Imported {count} config profile(s) into '{grp}'"))
@@ -728,25 +739,34 @@ pub fn run() {
             let core = Arc::clone(&core_for_close);
             match event {
                 WindowEvent::Focused(false) => {
-                    if tauri::async_runtime::block_on(async {
-                        core.settings.read().await.trim_ram_on_minimize
-                    }) {
-                        windows_net::trim_process_memory();
+                    if core
+                        .settings
+                        .try_read()
+                        .map(|s| s.trim_ram_on_minimize)
+                        .unwrap_or(false)
+                    {
+                        tauri::async_runtime::spawn_blocking(windows_net::trim_process_memory);
                     }
                 }
                 WindowEvent::CloseRequested { api, .. } => {
-                    let should_hide = tauri::async_runtime::block_on(async {
-                        let s = core.settings.read().await;
-                        (s.minimize_to_tray, s.trim_ram_on_minimize)
-                    });
-                    if should_hide.0 {
+                    let (min_to_tray, trim_ram) = core
+                        .settings
+                        .try_read()
+                        .map(|s| (s.minimize_to_tray, s.trim_ram_on_minimize))
+                        .unwrap_or((true, true));
+                    if min_to_tray {
                         api.prevent_close();
                         let _ = window.hide();
-                        if should_hide.1 {
-                            windows_net::trim_process_memory();
+                        if trim_ram {
+                            tauri::async_runtime::spawn_blocking(windows_net::trim_process_memory);
                         }
                     } else {
-                        let _ = tauri::async_runtime::block_on(core.disconnect(None));
+                        api.prevent_close();
+                        let app_h = window.app_handle().clone();
+                        tauri::async_runtime::spawn(async move {
+                            let _ = core.disconnect(None).await;
+                            app_h.exit(0);
+                        });
                     }
                 }
                 _ => {}
