@@ -45,6 +45,7 @@ pub struct CoreState {
     session_base_up: Mutex<u64>,
     cur_core_down: Mutex<u64>,
     cur_core_up: Mutex<u64>,
+    connect_op_lock: Mutex<()>,
     pub speedtest_cancel: Arc<AtomicBool>,
 }
 
@@ -87,6 +88,7 @@ impl CoreState {
             session_base_up: Mutex::new(0),
             cur_core_down: Mutex::new(0),
             cur_core_up: Mutex::new(0),
+            connect_op_lock: Mutex::new(()),
             speedtest_cancel: Arc::new(AtomicBool::new(false)),
         }
     }
@@ -121,6 +123,7 @@ impl CoreState {
     }
 
     pub async fn connect(self: &Arc<Self>, app: AppHandle, profile_id: String) -> Result<(), String> {
+        let _op_guard = self.connect_op_lock.lock().await;
         let paths = PortablePaths::get();
         if !paths.sing_box_exe.exists() {
             return Err("Core engine missing: core/sing-box.exe not found".into());
@@ -251,13 +254,25 @@ impl CoreState {
                 .await;
         }
 
-        // Run orphan cleanup + physical NIC & competing VPN detection concurrently to cut connect latency
+        // Run orphan cleanup, firewall rule cleanup & adapter probing concurrently to cut connect latency
         let core_exe_clone = paths.sing_box_exe.clone();
-        let (_, iface_res, comp_res) = tokio::join!(
+        let (_, iface_res, comp_res, cleared_fw) = tokio::join!(
             tokio::task::spawn_blocking(move || windows_net::cleanup_own_orphan_core(&core_exe_clone)),
             tokio::task::spawn_blocking(windows_net::detect_physical_default_interface),
             tokio::task::spawn_blocking(windows_net::detect_competing_vpn_adapters),
+            tokio::task::spawn_blocking(windows_net::clear_competing_kill_switch_rules),
         );
+        let _ = fs::remove_file(&paths.cache_db_file);
+
+        if let Ok(cnt) = cleared_fw {
+            if cnt > 0 {
+                self.push_log(
+                    Some(app),
+                    format!("Cleared {cnt} blocking X-Tunnel firewall rule(s) so VortexVPN can connect cleanly"),
+                )
+                .await;
+            }
+        }
 
         let mixed_port = pick_available_port(settings.mixed_port, None);
         let clash_port = pick_available_port(settings.clash_api_port, Some(mixed_port));
@@ -459,6 +474,7 @@ impl CoreState {
     }
 
     pub async fn disconnect(&self, app: Option<&AppHandle>) -> Result<(), String> {
+        let _op_guard = self.connect_op_lock.lock().await;
         *self.desired_connected.write().await = false;
         {
             let mut g = self.session_generation.lock().await;
@@ -606,6 +622,10 @@ impl CoreState {
                     break;
                 }
                 if let Some(profile) = self.active_profile.read().await.clone() {
+                    let _op_guard = self.connect_op_lock.lock().await;
+                    if *self.session_generation.lock().await != gen || !*self.desired_connected.read().await {
+                        break;
+                    }
                     if let Err(e) = self.spawn_tunnel(&app, &profile, &settings).await {
                         self.push_log(Some(&app), format!("Reconnect attempt failed: {e}"))
                             .await;
@@ -643,6 +663,10 @@ impl CoreState {
                             "Tunnel unresponsive (silent stall detected) — recycling core cleanly...",
                         )
                         .await;
+                        let _op_guard = self.connect_op_lock.lock().await;
+                        if *self.session_generation.lock().await != gen || !*self.desired_connected.read().await {
+                            break;
+                        }
                         self.stop_process_only().await;
                         if let Some(profile) = self.active_profile.read().await.clone() {
                             if let Err(e) = self.spawn_tunnel(&app, &profile, &settings).await {
@@ -847,7 +871,9 @@ impl CoreState {
                 && !l.contains("wsarecv:")
                 && !l.contains("use of closed network connection")
         }) {
-            let summary = if err_line.contains("x509:") {
+            let summary = if err_line.contains("forbidden by its access permissions") {
+                "Outbound socket blocked by Windows Firewall / leftover X-Tunnel Kill Switch — quit X-Tunnel or click Emergency Reset in Settings"
+            } else if err_line.contains("x509:") {
                 "TLS certificate mismatch with SNI — check Allow Insecure / Auto-SNI setting"
             } else if err_line.contains("connection refused") {
                 "VPN server refused connection (port closed or server down)"

@@ -386,8 +386,7 @@ pub fn build_sing_box_config_with_interface(
                         "default_mode": "rule"
                     },
                     "cache_file": {
-                        "enabled": true,
-                        "path": paths.cache_db_file.to_string_lossy()
+                        "enabled": false
                     }
                 }),
             );
@@ -441,8 +440,7 @@ pub fn build_sing_box_config_with_interface(
                 "default_mode": "rule"
             },
             "cache_file": {
-                "enabled": true,
-                "path": paths.cache_db_file.to_string_lossy()
+                "enabled": false
             }
         }),
     );

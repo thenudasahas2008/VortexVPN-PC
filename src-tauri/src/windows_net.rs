@@ -298,6 +298,23 @@ pub fn apply_kill_switch(server_ips: &[Ipv4Addr]) -> Result<(), String> {
     Ok(())
 }
 
+pub fn clear_competing_kill_switch_rules() -> usize {
+    if !is_elevated() {
+        return 0;
+    }
+    let ps = "$rules = Get-NetFirewallRule -DisplayName 'X-Tunnel-KillSwitch*' -ErrorAction SilentlyContinue; \
+              $n = ($rules | Measure-Object).Count; \
+              if ($n -gt 0) { $rules | Remove-NetFirewallRule -ErrorAction SilentlyContinue }; \
+              Write-Output $n";
+    run_hidden(
+        "powershell",
+        &["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps],
+    )
+    .ok()
+    .and_then(|s| s.trim().parse::<usize>().ok())
+    .unwrap_or(0)
+}
+
 pub fn clear_kill_switch() {
     let _ = run_hidden(
         "netsh",
@@ -307,6 +324,7 @@ pub fn clear_kill_switch() {
         "netsh",
         &["advfirewall", "firewall", "delete", "rule", &format!("name={KS_RULE_V6}")],
     );
+    let _ = clear_competing_kill_switch_rules();
 }
 
 pub fn kill_switch_rules_present() -> bool {
