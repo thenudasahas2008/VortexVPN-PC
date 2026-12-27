@@ -552,12 +552,12 @@ async function handleConnectToggle(explicitProfileId = null) {
   }
 }
 
-async function persistSettingsFromObject(nextSettings) {
+async function persistSettingsFromObject(nextSettings, toastText = "Settings saved") {
   try {
     state.settings = await invoke("save_settings", { settings: nextSettings });
     renderSettings();
     renderTelemetry();
-    showToast("Settings saved");
+    if (toastText) showToast(toastText);
   } catch (e) {
     showToast(String(e), "err");
   }
@@ -1076,7 +1076,7 @@ async function init() {
       applyTheme(nextTheme);
       if (state.settings) {
         state.settings = { ...state.settings, ui_theme: nextTheme };
-        persistSettingsFromObject(state.settings);
+        persistSettingsFromObject(state.settings, "Theme applied");
       }
     });
   });

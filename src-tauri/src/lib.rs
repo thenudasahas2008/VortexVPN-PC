@@ -126,6 +126,30 @@ async fn get_diagnostics() -> Result<SystemDiagnostics, String> {
     Ok(collect_diagnostics())
 }
 
+fn requires_tunnel_reload(old: &AppSettings, new: &AppSettings) -> bool {
+    old.routing_mode != new.routing_mode
+        || old.tun_stack != new.tun_stack
+        || old.mtu != new.mtu
+        || old.strict_route != new.strict_route
+        || old.endpoint_independent_nat != new.endpoint_independent_nat
+        || old.block_ipv6 != new.block_ipv6
+        || old.kill_switch != new.kill_switch
+        || old.auto_reconnect != new.auto_reconnect
+        || old.reconnect_interval_secs != new.reconnect_interval_secs
+        || old.dns_leak_shield != new.dns_leak_shield
+        || old.dns_preset != new.dns_preset
+        || old.custom_dns != new.custom_dns
+        || old.enable_mux != new.enable_mux
+        || old.tcp_keepalive_secs != new.tcp_keepalive_secs
+        || old.optimize_web_quic != new.optimize_web_quic
+        || old.auto_sni_insecure != new.auto_sni_insecure
+        || old.tls_fragment != new.tls_fragment
+        || old.priority_vpn_domains != new.priority_vpn_domains
+        || old.direct_bypass_domains != new.direct_bypass_domains
+        || old.mixed_port != new.mixed_port
+        || old.clash_api_port != new.clash_api_port
+}
+
 #[tauri::command]
 async fn save_settings(
     app: AppHandle,
@@ -133,21 +157,47 @@ async fn save_settings(
     settings: AppSettings,
 ) -> Result<AppSettings, String> {
     storage::save_settings(&settings)?;
-    {
+    let needs_reload = {
         let mut s = core.0.settings.write().await;
+        let changed = requires_tunnel_reload(&s, &settings);
         *s = settings.clone();
-    }
+        changed
+    };
     {
         let mut t = core.0.telemetry.write().await;
         if matches!(t.phase, ConnectionPhase::Disconnected) {
             t.routing_mode = settings.routing_mode;
         }
     }
-    let reloaded = core.0.reload_if_connected(&app).await.unwrap_or(false);
-    if !reloaded {
+    if needs_reload {
+        let reloaded = core.0.reload_if_connected(&app).await.unwrap_or(false);
+        if !reloaded {
+            core.0.emit_telemetry(&app).await;
+        }
+    } else {
         core.0.emit_telemetry(&app).await;
     }
     Ok(settings)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ui_changes_do_not_trigger_tunnel_reload() {
+        let base = AppSettings::default();
+        let mut ui_only = base.clone();
+        ui_only.ui_theme = "midnight_purple".into();
+        ui_only.minimize_to_tray = !base.minimize_to_tray;
+        ui_only.trim_ram_on_minimize = !base.trim_ram_on_minimize;
+        ui_only.selected_profile_id = Some("abc".into());
+        assert!(!requires_tunnel_reload(&base, &ui_only));
+
+        let mut net_change = base.clone();
+        net_change.priority_vpn_domains.push("example.com".into());
+        assert!(requires_tunnel_reload(&base, &net_change));
+    }
 }
 
 #[tauri::command]
