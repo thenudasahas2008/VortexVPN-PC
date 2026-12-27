@@ -281,6 +281,10 @@ button.status-chip {
   height: 14px;
   display: block;
 }
+.win-btn svg[hidden],
+[hidden] {
+  display: none !important;
+}
 .win-btn-tray {
   width: auto;
   padding: 0 9px;
@@ -306,6 +310,10 @@ button.status-chip {
   width: 14px;
   height: 14px;
   display: block;
+}
+.win-btn svg[hidden],
+[hidden] {
+  display: none !important;
 }
 
 /* Workspace Layout */
