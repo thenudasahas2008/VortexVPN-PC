@@ -506,10 +506,11 @@ pub fn run_connect_preflight(core_exe: &std::path::Path) -> ConnectPreflightResu
          foreach ($r in $routes) {{ \
            $adp = Get-NetAdapter -InterfaceIndex $r.InterfaceIndex -ErrorAction SilentlyContinue; \
            if (-not $adp -or $adp.Status -ne 'Up') {{ continue }}; \
-           if (-not $phys -and $r.DestinationPrefix -eq '0.0.0.0/0' -and $adp.HardwareInterface -and $adp.InterfaceDescription -notmatch 'sing-tun|Wintun|TUN|TAP|WireGuard|Vortex|X-Tunnel|Hyper-V|Loopback|Virtual') {{ \
-             $phys = $adp.Name \
+           if (-not $phys -and $r.DestinationPrefix -eq '0.0.0.0/0' -and $r.NextHop -ne '0.0.0.0' -and $adp.HardwareInterface -and $adp.InterfaceDescription -notmatch 'sing-tun|Wintun|TUN|TAP|WireGuard|Vortex|X-Tunnel|NetMod|WARP|Tailscale|ZeroTier|Hyper-V|VMware|VirtualBox|Loopback|Virtual|Radmin|Hamachi') {{ \
+             $hasRealIp = @(Get-NetIPAddress -InterfaceIndex $adp.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue | Where-Object {{ $_.IPAddress -notlike '169.254.*' -and $_.IPAddress -ne '127.0.0.1' }}).Count -gt 0; \
+             if ($hasRealIp) {{ $phys = $adp.Name }} \
            }}; \
-           if ($adp.Name -ne 'VortexTUN' -and ($adp.Name -match 'TUN|TAP|X-Tunnel|WireGuard' -or $adp.InterfaceDescription -match 'sing-tun|Wintun|TAP-Windows|WireGuard|X-Tunnel')) {{ \
+           if ($adp.Name -ne 'VortexTUN' -and ($adp.Name -match 'TUN|TAP|X-Tunnel|WireGuard|NetMod|WARP' -or $adp.InterfaceDescription -match 'sing-tun|Wintun|TAP-Windows|WireGuard|X-Tunnel|CloudflareWARP')) {{ \
              $comp += $adp.Name \
            }} \
          }}; \

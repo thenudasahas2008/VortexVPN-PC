@@ -1,6 +1,5 @@
 use crate::models::{RoutingMode, SiteCheckResult, SpeedTestProgress, SpeedTestResult};
 use chrono::Utc;
-use futures_util::stream;
 use futures_util::StreamExt;
 use serde_json::Value;
 use std::collections::VecDeque;
@@ -125,7 +124,7 @@ pub async fn run_speed_test(
     let jitter_ms = calc_jitter(&rtts);
 
     // 2. Multi-connection Download (4 independent HTTP/1.1 TCP sockets, 7.5s, discard 1.0s slow-start)
-    // Rotates automatically to OVH proof mirrors if Cloudflare rate-limits (HTTP 429) on shared VPN IPs.
+    // Rotates automatically to Hetzner / OVH proof mirrors if Cloudflare rate-limits (HTTP 429) on shared VPN IPs.
     let dl_bytes = Arc::new(AtomicU64::new(0));
     let dl_stop = Arc::new(AtomicBool::new(false));
     let dl_start = Instant::now();
@@ -133,6 +132,7 @@ pub async fn run_speed_test(
     let warmup_cutoff = Duration::from_millis(1000);
     let dl_mirrors = Arc::new(vec![
         "https://speed.cloudflare.com/__down?bytes=25000000",
+        "https://fsn1-speed.hetzner.com/100MB.bin",
         "https://proof.ovh.net/files/100Mb.dat",
         "https://proof.ovh.net/files/10Mb.dat",
     ]);
@@ -233,16 +233,18 @@ pub async fn run_speed_test(
         }
     };
 
-    // 3. Multi-connection Streaming Upload (4 independent HTTP/1.1 TCP sockets, 6.5s)
+    // 3. Multi-connection Upload (4 independent HTTP/1.1 TCP sockets with explicit Content-Length, 6.5s)
+    // Uses fixed-size POST waves rather than chunked Transfer-Encoding so proxies & WAFs never stall/reject uploads.
     let ul_bytes = Arc::new(AtomicU64::new(0));
     let ul_stop = Arc::new(AtomicBool::new(false));
     let ul_start = Instant::now();
     let ul_duration = Duration::from_millis(6500);
-    let chunk_data = Arc::new(vec![0x5Au8; 64 * 1024]);
+    let ul_payload_cf = Arc::new(vec![0x5Au8; 1024 * 1024]);
+    let ul_payload_fb = Arc::new(vec![0x5Au8; 256 * 1024]);
     let ul_mirrors = Arc::new(vec![
-        ("https://speed.cloudflare.com/__up", 32usize),
-        ("https://httpbin.org/post", 12usize),
-        ("https://postman-echo.com/post", 12usize),
+        ("https://speed.cloudflare.com/__up", true),
+        ("https://httpbingo.org/post", false),
+        ("https://httpbin.org/post", false),
     ]);
     let mut ul_tasks = Vec::new();
 
@@ -251,7 +253,8 @@ pub async fn run_speed_test(
         let counter = Arc::clone(&ul_bytes);
         let stop = Arc::clone(&ul_stop);
         let user_cancel = Arc::clone(&cancel);
-        let chunk = Arc::clone(&chunk_data);
+        let pay_cf = Arc::clone(&ul_payload_cf);
+        let pay_fb = Arc::clone(&ul_payload_fb);
         let mirrors = Arc::clone(&ul_mirrors);
         ul_tasks.push(tokio::spawn(async move {
             let mut mirror_idx = 0usize;
@@ -260,46 +263,24 @@ pub async fn run_speed_test(
                 && ul_start.elapsed() < ul_duration
                 && mirror_idx < mirrors.len()
             {
-                let (endpoint, max_chunks) = mirrors[mirror_idx];
-                let wave_bytes = Arc::new(AtomicU64::new(0));
-                let cnt = Arc::clone(&counter);
-                let w_cnt = Arc::clone(&wave_bytes);
-                let stp = Arc::clone(&stop);
-                let uc = Arc::clone(&user_cancel);
-                let ch = Arc::clone(&chunk);
-                let body_stream = stream::unfold(0usize, move |sent_chunks| {
-                    let cnt_i = Arc::clone(&cnt);
-                    let w_cnt_i = Arc::clone(&w_cnt);
-                    let stp_i = Arc::clone(&stp);
-                    let uc_i = Arc::clone(&uc);
-                    let ch_i = Arc::clone(&ch);
-                    async move {
-                        if sent_chunks >= max_chunks
-                            || stp_i.load(Ordering::Relaxed)
-                            || uc_i.load(Ordering::Relaxed)
-                            || ul_start.elapsed() >= ul_duration
-                        {
-                            return None;
-                        }
-                        let len = ch_i.len() as u64;
-                        cnt_i.fetch_add(len, Ordering::Relaxed);
-                        w_cnt_i.fetch_add(len, Ordering::Relaxed);
-                        Some((Ok::<Vec<u8>, std::io::Error>(ch_i.as_ref().clone()), sent_chunks + 1))
-                    }
-                });
+                let (endpoint, is_large) = mirrors[mirror_idx];
+                let buf = if is_large {
+                    pay_cf.as_ref().clone()
+                } else {
+                    pay_fb.as_ref().clone()
+                };
+                let len = buf.len() as u64;
                 let res = c
                     .post(endpoint)
-                    .body(reqwest::Body::wrap_stream(body_stream))
+                    .header("Content-Type", "application/octet-stream")
+                    .body(buf)
                     .send()
                     .await;
                 match res {
-                    Ok(r) if r.status().is_success() => {}
+                    Ok(r) if r.status().is_success() => {
+                        counter.fetch_add(len, Ordering::Relaxed);
+                    }
                     _ => {
-                        // Roll back rejected wave bytes so blocked mirrors don't inflate speed
-                        let rejected = wave_bytes.load(Ordering::Relaxed);
-                        let _ = counter.try_update(Ordering::Relaxed, Ordering::Relaxed, |cur| {
-                            Some(cur.saturating_sub(rejected))
-                        });
                         mirror_idx += 1;
                     }
                 }
