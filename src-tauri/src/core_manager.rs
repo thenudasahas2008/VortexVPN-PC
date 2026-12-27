@@ -315,10 +315,15 @@ impl CoreState {
             .await;
         }
 
-        if let Some(ref iface) = physical_iface {
+        let effective_default_iface = if competing.is_empty() {
+            None
+        } else {
+            physical_iface.as_deref()
+        };
+        if let Some(iface) = effective_default_iface {
             self.push_log(
                 Some(app),
-                format!("Locked outbound traffic to physical interface: {iface}"),
+                format!("Locked outbound traffic to physical interface: {iface} (competing adapter detected)"),
             )
             .await;
         }
@@ -339,7 +344,7 @@ impl CoreState {
             &self.clash_secret,
             Some(effective_settings.routing_mode),
             pinned_ip.as_deref(),
-            physical_iface.as_deref(),
+            effective_default_iface,
         )?;
         let cfg_text =
             serde_json::to_string_pretty(&cfg).map_err(|e| format!("Config JSON error: {e}"))?;
@@ -674,7 +679,8 @@ impl CoreState {
             }
 
             // Poll active connections every 1s (also drives fallback speed calculation);
-            // every 5s measure proxy delay & recover only from genuine silent stalls (never interrupt active traffic!)
+            // when traffic is actively flowing, probe proxy delay every 15s (saves VPS load over 24/7 sessions);
+            // when idle, probe every 5s and recover only after 4 consecutive silent failures (~20s).
             tick += 1;
             let clash_port = *self.active_clash_port.read().await;
             self.poll_connections(clash_port).await;
@@ -683,50 +689,59 @@ impl CoreState {
                 let traffic_flowing = cur_total > last_observed_bytes;
                 last_observed_bytes = cur_total;
 
-                let healthy = self.poll_proxy_delay(clash_port).await;
-                if healthy || traffic_flowing {
+                if traffic_flowing {
                     stale_health_streak = 0;
+                    if tick % 15 == 0 {
+                        let _ = self.poll_proxy_delay(clash_port).await;
+                    }
                 } else {
-                    stale_health_streak += 1;
-                    let settings = self.settings.read().await.clone();
-                    if stale_health_streak >= 4 && settings.auto_reconnect {
+                    let healthy = self.poll_proxy_delay(clash_port).await;
+                    if healthy {
                         stale_health_streak = 0;
-                        last_observed_bytes = 0;
-                        {
-                            let mut t = self.telemetry.write().await;
-                            t.phase = ConnectionPhase::Reconnecting;
-                            t.up_bps = 0;
-                            t.down_bps = 0;
-                            t.reconnect_count += 1;
-                        }
-                        self.emit_telemetry(&app).await;
-                        self.push_log(
-                            Some(&app),
-                            "Tunnel unresponsive (silent stall detected) — recycling core cleanly...",
-                        )
-                        .await;
-                        let _op_guard = self.connect_op_lock.lock().await;
-                        if *self.session_generation.lock().await != gen || !*self.desired_connected.read().await {
-                            break;
-                        }
-                        self.stop_process_only().await;
-                        if let Some(profile) = self.active_profile.read().await.clone() {
-                            if let Err(e) = self.spawn_tunnel(&app, &profile, &settings).await {
-                                self.push_log(Some(&app), format!("Auto-recovery failed: {e}"))
-                                    .await;
-                            } else {
-                                windows_net::flush_dns();
+                    } else {
+                        stale_health_streak += 1;
+                        let settings = self.settings.read().await.clone();
+                        if stale_health_streak >= 4 && settings.auto_reconnect {
+                            stale_health_streak = 0;
+                            last_observed_bytes = 0;
+                            {
+                                let mut t = self.telemetry.write().await;
+                                t.phase = ConnectionPhase::Reconnecting;
+                                t.up_bps = 0;
+                                t.down_bps = 0;
+                                t.reconnect_count += 1;
                             }
+                            self.emit_telemetry(&app).await;
+                            self.push_log(
+                                Some(&app),
+                                "Tunnel unresponsive (silent stall detected) — recycling core cleanly...",
+                            )
+                            .await;
+                            let _op_guard = self.connect_op_lock.lock().await;
+                            if *self.session_generation.lock().await != gen || !*self.desired_connected.read().await {
+                                break;
+                            }
+                            self.stop_process_only().await;
+                            if let Some(profile) = self.active_profile.read().await.clone() {
+                                if let Err(e) = self.spawn_tunnel(&app, &profile, &settings).await {
+                                    self.push_log(Some(&app), format!("Auto-recovery failed: {e}"))
+                                        .await;
+                                } else {
+                                    windows_net::flush_dns();
+                                }
+                            }
+                            continue;
                         }
-                        continue;
                     }
                 }
-                let mode = self.settings.read().await.routing_mode;
-                if mode == RoutingMode::Tun {
-                    let up = tokio::task::spawn_blocking(windows_net::is_tun_interface_up)
-                        .await
-                        .unwrap_or(false);
-                    self.telemetry.write().await.tun_interface_up = up;
+                if tick % 15 == 0 {
+                    let mode = self.settings.read().await.routing_mode;
+                    if mode == RoutingMode::Tun {
+                        let up = tokio::task::spawn_blocking(windows_net::is_tun_interface_up)
+                            .await
+                            .unwrap_or(false);
+                        self.telemetry.write().await.tun_interface_up = up;
+                    }
                 }
             }
             self.emit_telemetry(&app).await;
@@ -1060,11 +1075,25 @@ fn strip_ansi_codes(input: &str) -> String {
     out
 }
 
+fn read_file_tail_bounded(path: &std::path::Path, max_bytes: u64) -> String {
+    use std::io::{Read, Seek, SeekFrom};
+    let Ok(mut f) = fs::File::open(path) else {
+        return String::new();
+    };
+    let len = f.metadata().map(|m| m.len()).unwrap_or(0);
+    if len > max_bytes {
+        let _ = f.seek(SeekFrom::Start(len - max_bytes));
+    }
+    let mut buf = Vec::with_capacity(len.min(max_bytes) as usize);
+    let _ = f.read_to_end(&mut buf);
+    String::from_utf8_lossy(&buf).into_owned()
+}
+
 pub fn read_core_log_tail(max_lines: usize) -> String {
     let paths = PortablePaths::get();
     let stderr_path = paths.data_dir.join("sing-box-stderr.log");
-    let stderr_txt = fs::read_to_string(&stderr_path).unwrap_or_default();
-    let log_txt = fs::read_to_string(&paths.core_log_file).unwrap_or_default();
+    let stderr_txt = read_file_tail_bounded(&stderr_path, 32 * 1024);
+    let log_txt = read_file_tail_bounded(&paths.core_log_file, 64 * 1024);
     let mut lines: Vec<&str> = log_txt.lines().collect();
     if !stderr_txt.trim().is_empty() {
         lines.extend(stderr_txt.lines());
