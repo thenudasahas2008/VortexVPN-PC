@@ -430,7 +430,7 @@ async fn apply_remote_app_update_cmd(
     download_url: String,
 ) -> Result<(), String> {
     let dest_dir = core.0.settings.read().await.local_installer_dir.clone();
-    let exe_path = updater::download_remote_installer(&download_url, &dest_dir).await?;
+    let exe_path = updater::download_remote_installer(&app, &download_url, &dest_dir).await?;
     let _ = core.0.disconnect(None).await;
     if let Ok(mut g) = guard.0.lock() {
         *g = None;

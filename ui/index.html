@@ -20,7 +20,7 @@
         </div>
         <div class="brand-text" data-tauri-drag-region>
           <span class="brand-name">VortexVPN</span>
-          <span class="brand-tag">v1.0.13</span>
+          <span class="brand-tag">v1.0.14</span>
         </div>
       </div>
 
@@ -620,7 +620,17 @@
                   </div>
                 </div>
                 <div class="settings-col">
-                  <div id="update-status-box" class="site-check-result">App v1.0.13 • Auto-checks GitHub Releases &amp; local installer folder.</div>
+                  <div id="update-status-box" class="site-check-result">App v1.0.14 • Auto-checks GitHub Releases &amp; local installer folder.</div>
+                  <div id="upd-settings-progress" class="upd-progress-card" hidden>
+                    <div class="upd-progress-head">
+                      <span class="upd-progress-stage"><span class="upd-spinner" aria-hidden="true"></span><span id="upd-set-label">Preparing update...</span></span>
+                      <span id="upd-set-pct" class="upd-pct-badge">0%</span>
+                    </div>
+                    <div class="progress-bar-wrap upd-bar-wrap">
+                      <div id="upd-set-fill" class="progress-bar-fill upd-bar-fill" style="width: 0%;"></div>
+                    </div>
+                    <div id="upd-set-meta" class="upd-progress-meta">0.0 MB</div>
+                  </div>
                   <div class="action-bar">
                     <button id="btn-check-updates" type="button" class="btn-secondary">Check for Updates</button>
                     <button id="btn-apply-app-update" type="button" class="btn-primary" hidden>Install App Update</button>
@@ -793,6 +803,16 @@
       </div>
       <p id="dlg-upd-summary" class="modal-desc">A newer version is ready to download and install.</p>
       <pre id="dlg-upd-notes" class="log-pre" style="max-height: 160px; margin: 0 0 12px;"></pre>
+      <div id="upd-modal-progress" class="upd-progress-card" hidden>
+        <div class="upd-progress-head">
+          <span class="upd-progress-stage"><span class="upd-spinner" aria-hidden="true"></span><span id="upd-dlg-label">Connecting to GitHub...</span></span>
+          <span id="upd-dlg-pct" class="upd-pct-badge">0%</span>
+        </div>
+        <div class="progress-bar-wrap upd-bar-wrap">
+          <div id="upd-dlg-fill" class="progress-bar-fill upd-bar-fill" style="width: 0%;"></div>
+        </div>
+        <div id="upd-dlg-meta" class="upd-progress-meta">0.0 MB</div>
+      </div>
       <div class="modal-foot">
         <button type="button" class="btn-secondary" data-close-dialog="dlg-update-available">Later</button>
         <button id="btn-popup-install-update" type="button" class="btn-primary">Install Update Now</button>

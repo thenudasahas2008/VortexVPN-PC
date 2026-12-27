@@ -985,12 +985,49 @@ async function init() {
     return true;
   }
 
+  function renderUpdateProgress(p) {
+    const pct = Math.max(0, Math.min(100, Number(p?.percent ?? 0)));
+    const dlMb = ((Number(p?.downloaded_bytes || 0)) / (1024 * 1024)).toFixed(1);
+    const totalBytes = Number(p?.total_bytes || 0);
+    const totMb = totalBytes > 0 ? (totalBytes / (1024 * 1024)).toFixed(1) : null;
+    const speedMbps = Number(p?.speed_mbps || 0);
+    const stageMap = {
+      connecting: "Connecting to GitHub Release...",
+      downloading: "Downloading VortexVPN Setup...",
+      verifying: "Verifying Windows installer...",
+      launching: "Launching installer & restarting..."
+    };
+    const label = stageMap[p?.stage] || "Downloading update...";
+    const meta = totMb
+      ? `${dlMb} MB / ${totMb} MB${speedMbps > 0.1 ? ` • ${speedMbps.toFixed(1)} Mbps` : ""}`
+      : `${dlMb} MB downloaded${speedMbps > 0.1 ? ` • ${speedMbps.toFixed(1)} Mbps` : ""}`;
+
+    [
+      ["upd-modal-progress", "upd-dlg-label", "upd-dlg-pct", "upd-dlg-fill", "upd-dlg-meta"],
+      ["upd-settings-progress", "upd-set-label", "upd-set-pct", "upd-set-fill", "upd-set-meta"]
+    ].forEach(([cardId, lblId, pctId, fillId, metaId]) => {
+      const card = $(cardId);
+      if (card) card.hidden = false;
+      if ($(lblId)) $(lblId).textContent = label;
+      if ($(pctId)) $(pctId).textContent = `${pct}%`;
+      if ($(fillId)) $(fillId).style.width = `${pct}%`;
+      if ($(metaId)) $(metaId).textContent = meta;
+    });
+  }
+
+  function hideUpdateProgress() {
+    ["upd-modal-progress", "upd-settings-progress"].forEach((id) => {
+      const card = $(id);
+      if (card) card.hidden = true;
+    });
+  }
+
   async function triggerInstallAppUpdate() {
     if (!lastUpdateInfo) return;
     const popBtn = $("btn-popup-install-update");
     const appBtn = $("btn-apply-app-update");
     if (popBtn) { popBtn.disabled = true; popBtn.textContent = "Downloading & Installing..."; }
-    if (appBtn) { appBtn.disabled = true; appBtn.textContent = "Installing Update..."; }
+    if (appBtn) { appBtn.disabled = true; appBtn.textContent = "Downloading & Installing..."; }
     try {
       const hasMatchingLocal =
         lastUpdateInfo.local_update_available &&
@@ -999,16 +1036,19 @@ async function init() {
           isVersionAtLeast(lastUpdateInfo.local_installer_version, lastUpdateInfo.remote_app_version));
 
       if (hasMatchingLocal) {
+        renderUpdateProgress({ stage: "launching", percent: 100, downloaded_bytes: 0, total_bytes: 0, speed_mbps: 0 });
         showToast("Launching local installer update & relaunching...");
         await invoke("apply_local_app_update_cmd", { installerPath: lastUpdateInfo.local_installer_path });
       } else if (lastUpdateInfo.remote_app_available && lastUpdateInfo.remote_app_url) {
-        showToast("Downloading update from GitHub & installing...");
+        renderUpdateProgress({ stage: "connecting", percent: 2, downloaded_bytes: 0, total_bytes: 0, speed_mbps: 0 });
         await invoke("apply_remote_app_update_cmd", { downloadUrl: lastUpdateInfo.remote_app_url });
       } else if (lastUpdateInfo.local_installer_path) {
+        renderUpdateProgress({ stage: "launching", percent: 100, downloaded_bytes: 0, total_bytes: 0, speed_mbps: 0 });
         showToast("Applying installer update & relaunching...");
         await invoke("apply_local_app_update_cmd", { installerPath: lastUpdateInfo.local_installer_path });
       }
     } catch (err) {
+      hideUpdateProgress();
       showToast(String(err), "err");
       if (popBtn) { popBtn.disabled = false; popBtn.textContent = "Install Update Now"; }
       if (appBtn) { appBtn.disabled = false; appBtn.textContent = "Install App Update"; }
@@ -1060,6 +1100,9 @@ async function init() {
   });
   await listen("vpn://error", (ev) => {
     showToast(String(ev.payload), "err");
+  });
+  await listen("vpn://update-progress", (ev) => {
+    renderUpdateProgress(ev.payload);
   });
   let prevStage = "";
   await listen("vpn://speedtest-progress", (ev) => {

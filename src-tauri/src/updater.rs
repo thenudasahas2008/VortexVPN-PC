@@ -1,12 +1,15 @@
 use crate::models::UpdateCheckResult;
 use crate::storage::PortablePaths;
 use crate::windows_net;
-use serde_json::Value;
+use futures_util::StreamExt;
+use serde_json::{json, Value};
 use std::fs;
+use std::io::Write;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+use tauri::{AppHandle, Emitter};
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -222,7 +225,11 @@ fn extract_remote_release_info(v: &Value) -> Option<(String, String, Option<Stri
     Some((ver, dl, notes))
 }
 
-pub async fn download_remote_installer(url: &str, dest_dir: &str) -> Result<String, String> {
+pub async fn download_remote_installer(
+    app: &AppHandle,
+    url: &str,
+    dest_dir: &str,
+) -> Result<String, String> {
     if !(url.starts_with("http://") || url.starts_with("https://")) {
         return Err("Invalid installer download URL".into());
     }
@@ -230,8 +237,19 @@ pub async fn download_remote_installer(url: &str, dest_dir: &str) -> Result<Stri
     fs::create_dir_all(&dir).map_err(|e| format!("Failed creating installer dir: {e}"))?;
     let out_path = dir.join("VortexVPN-Setup-Update.exe");
 
+    let _ = app.emit(
+        "vpn://update-progress",
+        json!({
+            "stage": "connecting",
+            "percent": 0,
+            "downloaded_bytes": 0,
+            "total_bytes": 0,
+            "speed_mbps": 0.0
+        }),
+    );
+
     let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(120))
+        .timeout(Duration::from_secs(180))
         .user_agent("VortexVPN-Updater/1.0")
         .build()
         .map_err(|e| format!("HTTP error: {e}"))?;
@@ -243,11 +261,76 @@ pub async fn download_remote_installer(url: &str, dest_dir: &str) -> Result<Stri
     if !resp.status().is_success() {
         return Err(format!("Download failed with HTTP {}", resp.status()));
     }
-    let bytes = resp.bytes().await.map_err(|e| format!("Read error: {e}"))?;
-    if bytes.len() < 1024 || &bytes[..2] != b"MZ" {
+
+    let total_bytes = resp.content_length().unwrap_or(0);
+    let mut stream = resp.bytes_stream();
+    let mut buf: Vec<u8> = if total_bytes > 0 {
+        Vec::with_capacity(total_bytes as usize)
+    } else {
+        Vec::with_capacity(24 * 1024 * 1024)
+    };
+
+    let started = Instant::now();
+    let mut last_emit = Instant::now();
+    let mut downloaded: u64 = 0;
+
+    while let Some(chunk_res) = stream.next().await {
+        let chunk = chunk_res.map_err(|e| format!("Read stream error: {e}"))?;
+        downloaded += chunk.len() as u64;
+        buf.extend_from_slice(&chunk);
+
+        if last_emit.elapsed() >= Duration::from_millis(75) || (total_bytes > 0 && downloaded >= total_bytes) {
+            let secs = started.elapsed().as_secs_f64().max(0.05);
+            let speed_mbps = (downloaded as f64 * 8.0) / (secs * 1_000_000.0);
+            let pct = if total_bytes > 0 {
+                ((downloaded.saturating_mul(100)) / total_bytes).min(99) as u8
+            } else {
+                ((downloaded / (256 * 1024)).min(95)) as u8
+            };
+            let _ = app.emit(
+                "vpn://update-progress",
+                json!({
+                    "stage": "downloading",
+                    "percent": pct,
+                    "downloaded_bytes": downloaded,
+                    "total_bytes": total_bytes,
+                    "speed_mbps": speed_mbps
+                }),
+            );
+            last_emit = Instant::now();
+        }
+    }
+
+    if buf.len() < 1024 || &buf[..2] != b"MZ" {
         return Err("Downloaded file is not a valid Windows executable".into());
     }
-    fs::write(&out_path, &bytes).map_err(|e| format!("Write error: {e}"))?;
+
+    let _ = app.emit(
+        "vpn://update-progress",
+        json!({
+            "stage": "verifying",
+            "percent": 100,
+            "downloaded_bytes": downloaded,
+            "total_bytes": total_bytes.max(downloaded),
+            "speed_mbps": 0.0
+        }),
+    );
+
+    let mut file = fs::File::create(&out_path).map_err(|e| format!("Write error: {e}"))?;
+    file.write_all(&buf).map_err(|e| format!("Write error: {e}"))?;
+    file.flush().map_err(|e| format!("Flush error: {e}"))?;
+
+    let _ = app.emit(
+        "vpn://update-progress",
+        json!({
+            "stage": "launching",
+            "percent": 100,
+            "downloaded_bytes": downloaded,
+            "total_bytes": total_bytes.max(downloaded),
+            "speed_mbps": 0.0
+        }),
+    );
+
     Ok(out_path.to_string_lossy().to_string())
 }
 
