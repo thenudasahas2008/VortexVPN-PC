@@ -46,6 +46,7 @@ pub struct CoreState {
     cur_core_down: Mutex<u64>,
     cur_core_up: Mutex<u64>,
     connect_op_lock: Mutex<()>,
+    cached_server_ips: RwLock<std::collections::HashMap<String, Vec<Ipv4Addr>>>,
     pub speedtest_cancel: Arc<AtomicBool>,
 }
 
@@ -89,6 +90,7 @@ impl CoreState {
             cur_core_down: Mutex::new(0),
             cur_core_up: Mutex::new(0),
             connect_op_lock: Mutex::new(()),
+            cached_server_ips: RwLock::new(std::collections::HashMap::new()),
             speedtest_cancel: Arc::new(AtomicBool::new(false)),
         }
     }
@@ -198,6 +200,7 @@ impl CoreState {
 
         if let Err(err) = self.spawn_tunnel(&app, &profile, &settings).await {
             *self.desired_connected.write().await = false;
+            windows_net::set_vpn_keep_awake(false);
             windows_net::clear_kill_switch();
             let active_mixed = self.active_mixed_port().await;
             let _ = windows_net::set_system_proxy(false, active_mixed);
@@ -212,6 +215,8 @@ impl CoreState {
             self.push_log(Some(&app), format!("Connect failed: {err}")).await;
             return Err(err);
         }
+
+        windows_net::set_vpn_keep_awake(true);
 
         // Spawn background guardian + live telemetry stream for this session generation
         let state_bg = Arc::clone(self);
@@ -231,16 +236,27 @@ impl CoreState {
     ) -> Result<(), String> {
         let paths = PortablePaths::get();
 
-        // Resolve VPN server IPv4 BEFORE firewall Kill Switch locks non-TUN interfaces
+        // Resolve VPN server IPv4 BEFORE firewall Kill Switch locks non-TUN interfaces;
+        // fall back to cached IPv4s if DNS TTL expired (~1h) while Kill Switch is armed during reconnect.
         let server_ips: Vec<Ipv4Addr> = if !profile.server.trim().is_empty() && profile.server != "custom" {
+            let cache_key = format!("{}:{}", profile.server.trim(), profile.port);
             let ips = windows_net::resolve_server_ipv4s(&profile.server, profile.port);
-            if ips.is_empty() {
+            if !ips.is_empty() {
+                self.cached_server_ips.write().await.insert(cache_key, ips.clone());
+                ips
+            } else if let Some(cached) = self.cached_server_ips.read().await.get(&cache_key).cloned() {
+                self.push_log(
+                    Some(app),
+                    format!("Using cached server IPv4 for '{}' during reconnect", profile.server.trim()),
+                )
+                .await;
+                cached
+            } else {
                 return Err(format!(
                     "Could not resolve server IPv4 for '{}'. Check your internet connection.",
                     profile.server.trim()
                 ));
             }
-            ips
         } else {
             Vec::new()
         };
@@ -395,10 +411,10 @@ impl CoreState {
             .spawn()
             .map_err(|e| format!("Failed starting sing-box.exe: {e}"))?;
 
-        // Wait up to 3.5s for Clash API readiness & verify process stayed alive
+        // Wait up to 6s for Clash API readiness & verify process stayed alive
         let api_url = format!("http://127.0.0.1:{clash_port}/version");
         let mut ready = false;
-        for _ in 0..18 {
+        for _ in 0..30 {
             if let Ok(Some(status)) = child.try_wait() {
                 let tail = read_core_log_tail(12);
                 return Err(format!("sing-box exited early ({status}). {tail}"));
@@ -504,6 +520,7 @@ impl CoreState {
         *self.cur_core_up.lock().await = 0;
         *self.last_ws_traffic_at.lock().await = None;
         *self.prev_conn_totals.lock().await = None;
+        windows_net::set_vpn_keep_awake(false);
         windows_net::clear_kill_switch();
         let active_mixed = self.active_mixed_port().await;
         let _ = windows_net::set_system_proxy(false, active_mixed);
@@ -583,6 +600,7 @@ impl CoreState {
 
         let mut tick: u64 = 0;
         let mut stale_health_streak: u32 = 0;
+        let mut last_observed_bytes: u64 = 0;
         loop {
             tokio::time::sleep(Duration::from_secs(1)).await;
 
@@ -605,6 +623,7 @@ impl CoreState {
 
             if let Some(status_txt) = crash_status {
                 stale_health_streak = 0;
+                last_observed_bytes = 0;
                 let settings = self.settings.read().await.clone();
                 if !settings.auto_reconnect {
                     self.push_log(Some(&app), format!("Core stopped ({status_txt}); auto-reconnect is disabled"))
@@ -655,19 +674,24 @@ impl CoreState {
             }
 
             // Poll active connections every 1s (also drives fallback speed calculation);
-            // every 5s measure proxy delay & recover from silent/zombie tunnel stalls automatically
+            // every 5s measure proxy delay & recover only from genuine silent stalls (never interrupt active traffic!)
             tick += 1;
             let clash_port = *self.active_clash_port.read().await;
             self.poll_connections(clash_port).await;
             if tick % 5 == 0 {
+                let cur_total = *self.cur_core_down.lock().await + *self.cur_core_up.lock().await;
+                let traffic_flowing = cur_total > last_observed_bytes;
+                last_observed_bytes = cur_total;
+
                 let healthy = self.poll_proxy_delay(clash_port).await;
-                if healthy {
+                if healthy || traffic_flowing {
                     stale_health_streak = 0;
                 } else {
                     stale_health_streak += 1;
                     let settings = self.settings.read().await.clone();
-                    if stale_health_streak >= 2 && settings.auto_reconnect {
+                    if stale_health_streak >= 4 && settings.auto_reconnect {
                         stale_health_streak = 0;
+                        last_observed_bytes = 0;
                         {
                             let mut t = self.telemetry.write().await;
                             t.phase = ConnectionPhase::Reconnecting;

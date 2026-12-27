@@ -492,8 +492,7 @@ pub fn build_sing_box_config_with_interface(
             ],
             "rules": dns_rules,
             "final": dns_final,
-            "strategy": dns_strategy,
-            "independent_cache": true
+            "strategy": dns_strategy
         }),
     );
 

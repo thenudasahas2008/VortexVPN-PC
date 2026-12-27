@@ -37,6 +37,39 @@ pub fn is_elevated() -> bool {
     }
 }
 
+pub fn set_vpn_keep_awake(active: bool) {
+    #[cfg(windows)]
+    {
+        use std::sync::mpsc;
+        use std::sync::OnceLock;
+        static KEEPALIVE_TX: OnceLock<mpsc::Sender<bool>> = OnceLock::new();
+        let tx = KEEPALIVE_TX.get_or_init(|| {
+            let (s, r) = mpsc::channel::<bool>();
+            std::thread::spawn(move || {
+                use windows_sys::Win32::System::Power::{
+                    SetThreadExecutionState, ES_CONTINUOUS, ES_SYSTEM_REQUIRED,
+                };
+                while let Ok(enable) = r.recv() {
+                    let flags = if enable {
+                        ES_CONTINUOUS | ES_SYSTEM_REQUIRED
+                    } else {
+                        ES_CONTINUOUS
+                    };
+                    unsafe {
+                        SetThreadExecutionState(flags);
+                    }
+                }
+            });
+            s
+        });
+        let _ = tx.send(active);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = active;
+    }
+}
+
 pub fn relaunch_elevated(args: &str) -> Result<(), String> {
     #[cfg(windows)]
     {
