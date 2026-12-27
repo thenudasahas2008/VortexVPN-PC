@@ -1120,6 +1120,16 @@ async function init() {
 
   // App & Core Updates (Auto-checks on startup + manual Settings check)
   let lastUpdateInfo = null;
+  let pendingUpdateTotalBytes = 0;
+
+  function formatUpdateSize(bytes) {
+    const n = Number(bytes || 0);
+    if (n <= 0) return "0 KB";
+    if (n < 1024) return `${n} B`;
+    if (n < 1024 * 1024) return `${(n / 1024).toFixed(0)} KB`;
+    return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+  }
+
   async function runUpdateCheck({ silent = false, showPopupIfAvailable = false } = {}) {
     const btn = $("btn-check-updates");
     const box = $("update-status-box");
@@ -1137,28 +1147,37 @@ async function init() {
 
       let notes = [`App v${u.app_version}`, `Core v${u.core_version}`];
       let newerVer = null;
+      let newerSizeBytes = 0;
       if (u.remote_app_available && u.remote_app_url) {
+        newerSizeBytes = Number(u.remote_app_size_bytes || 0);
+        const szTag = newerSizeBytes > 0 ? ` (${formatUpdateSize(newerSizeBytes)})` : "";
         appBtn.hidden = false;
-        appBtn.textContent = `Install Update v${u.remote_app_version}`;
-        notes.push(`GitHub Release v${u.remote_app_version} ready`);
+        appBtn.textContent = `Install Update v${u.remote_app_version}${szTag}`;
+        notes.push(`GitHub Release v${u.remote_app_version}${szTag} ready`);
         newerVer = u.remote_app_version;
       } else if (u.local_update_available && u.local_installer_path) {
+        newerSizeBytes = Number(u.local_installer_size_bytes || 0);
+        const szTag = newerSizeBytes > 0 ? ` (${formatUpdateSize(newerSizeBytes)})` : "";
         appBtn.hidden = false;
-        appBtn.textContent = `Install Update v${u.local_installer_version}`;
-        notes.push(`Local setup v${u.local_installer_version} ready`);
+        appBtn.textContent = `Install Update v${u.local_installer_version}${szTag}`;
+        notes.push(`Local setup v${u.local_installer_version}${szTag} ready`);
         newerVer = u.local_installer_version;
       } else if (u.local_installer_path) {
+        const localSz = Number(u.local_installer_size_bytes || 0);
+        const szTag = localSz > 0 ? ` (${formatUpdateSize(localSz)})` : "";
         appBtn.hidden = false;
-        appBtn.textContent = `Reinstall / Repair v${u.local_installer_version}`;
-        notes.push(`Local setup v${u.local_installer_version} found (up to date)`);
+        appBtn.textContent = `Reinstall / Repair v${u.local_installer_version}${szTag}`;
+        notes.push(`Local setup v${u.local_installer_version}${szTag} found (up to date)`);
       } else {
         appBtn.hidden = true;
       }
 
       if (u.core_update_available && u.latest_core_url) {
+        const coreSz = Number(u.latest_core_size_bytes || 0);
+        const cSzTag = coreSz > 0 ? ` (${formatUpdateSize(coreSz)})` : "";
         coreBtn.hidden = false;
-        coreBtn.textContent = `Update Core to v${u.latest_core_version}`;
-        notes.push(`New core v${u.latest_core_version} available`);
+        coreBtn.textContent = `Update Core to v${u.latest_core_version}${cSzTag}`;
+        notes.push(`New core v${u.latest_core_version}${cSzTag} available`);
       } else {
         coreBtn.hidden = true;
         if (u.latest_core_version) notes.push(`Core latest (v${u.latest_core_version})`);
@@ -1168,7 +1187,8 @@ async function init() {
       box.textContent = notes.join(" • ");
 
       if (showPopupIfAvailable && newerVer) {
-        $("dlg-upd-summary").textContent = `VortexVPN v${newerVer} is available (currently v${u.app_version}). Install now and relaunch automatically?`;
+        const popSzTag = newerSizeBytes > 0 ? ` (${formatUpdateSize(newerSizeBytes)})` : "";
+        $("dlg-upd-summary").textContent = `VortexVPN v${newerVer}${popSzTag} is available (currently v${u.app_version}). Install now and relaunch automatically?`;
         renderFormattedReleaseNotes($("dlg-upd-notes"), u.release_notes || "Includes latest speed, stability, and UI improvements.");
         showModalUpdateError(null);
         hideUpdateProgress();
@@ -1250,20 +1270,27 @@ async function init() {
 
   function renderUpdateProgress(p) {
     const pct = Math.max(0, Math.min(100, Number(p?.percent ?? 0)));
-    const dlMb = ((Number(p?.downloaded_bytes || 0)) / (1024 * 1024)).toFixed(1);
-    const totalBytes = Number(p?.total_bytes || 0);
-    const totMb = totalBytes > 0 ? (totalBytes / (1024 * 1024)).toFixed(1) : null;
+    const dlBytes = Number(p?.downloaded_bytes || 0);
+    const totalBytes = Number(p?.total_bytes || 0) || pendingUpdateTotalBytes;
+    const dlLabel = formatUpdateSize(dlBytes);
+    const totLabel = totalBytes > 0 ? formatUpdateSize(totalBytes) : null;
     const speedMbps = Number(p?.speed_mbps || 0);
+    const speedTxt =
+      speedMbps >= 1
+        ? ` • ${speedMbps.toFixed(1)} Mbps`
+        : speedMbps > 0.01
+        ? ` • ${(speedMbps * 1000).toFixed(0)} Kbps`
+        : "";
     const stageMap = {
       connecting: "Connecting to GitHub Release...",
-      downloading: "Downloading VortexVPN Setup...",
-      verifying: "Verifying Windows installer...",
+      downloading: "Downloading Update Package...",
+      verifying: "Verifying downloaded files...",
       launching: "Launching installer & restarting..."
     };
     const label = stageMap[p?.stage] || "Downloading update...";
-    const meta = totMb
-      ? `${dlMb} MB / ${totMb} MB${speedMbps > 0.1 ? ` • ${speedMbps.toFixed(1)} Mbps` : ""}`
-      : `${dlMb} MB downloaded${speedMbps > 0.1 ? ` • ${speedMbps.toFixed(1)} Mbps` : ""}`;
+    const meta = totLabel
+      ? `${dlLabel} / ${totLabel}${speedTxt}`
+      : `${dlLabel} downloaded${speedTxt}`;
 
     [
       ["upd-modal-progress", "upd-dlg-label", "upd-dlg-pct", "upd-dlg-fill", "upd-dlg-meta"],
@@ -1300,18 +1327,22 @@ async function init() {
           isVersionAtLeast(lastUpdateInfo.local_installer_version, lastUpdateInfo.remote_app_version));
 
       if (hasMatchingLocal) {
-        renderUpdateProgress({ stage: "launching", percent: 100, downloaded_bytes: 0, total_bytes: 0, speed_mbps: 0 });
+        pendingUpdateTotalBytes = Number(lastUpdateInfo.local_installer_size_bytes || 0);
+        renderUpdateProgress({ stage: "launching", percent: 100, downloaded_bytes: pendingUpdateTotalBytes, total_bytes: pendingUpdateTotalBytes, speed_mbps: 0 });
         showToast("Launching local installer update & relaunching...");
         await invoke("apply_local_app_update_cmd", { installerPath: lastUpdateInfo.local_installer_path });
       } else if (lastUpdateInfo.remote_app_available && lastUpdateInfo.remote_app_url) {
-        renderUpdateProgress({ stage: "connecting", percent: 2, downloaded_bytes: 0, total_bytes: 0, speed_mbps: 0 });
+        pendingUpdateTotalBytes = Number(lastUpdateInfo.remote_app_size_bytes || 0);
+        renderUpdateProgress({ stage: "connecting", percent: 2, downloaded_bytes: 0, total_bytes: pendingUpdateTotalBytes, speed_mbps: 0 });
         await invoke("apply_remote_app_update_cmd", { downloadUrl: lastUpdateInfo.remote_app_url });
       } else if (lastUpdateInfo.local_installer_path) {
-        renderUpdateProgress({ stage: "launching", percent: 100, downloaded_bytes: 0, total_bytes: 0, speed_mbps: 0 });
+        pendingUpdateTotalBytes = Number(lastUpdateInfo.local_installer_size_bytes || 0);
+        renderUpdateProgress({ stage: "launching", percent: 100, downloaded_bytes: pendingUpdateTotalBytes, total_bytes: pendingUpdateTotalBytes, speed_mbps: 0 });
         showToast("Applying installer update & relaunching...");
         await invoke("apply_local_app_update_cmd", { installerPath: lastUpdateInfo.local_installer_path });
       }
     } catch (err) {
+      pendingUpdateTotalBytes = 0;
       hideUpdateProgress();
       const errMsg = String(err);
       const dlg = $("dlg-update-available");
@@ -1342,6 +1373,8 @@ async function init() {
     const btn = $("btn-update-core");
     btn.disabled = true;
     btn.textContent = "Updating Core...";
+    pendingUpdateTotalBytes = Number(lastUpdateInfo.latest_core_size_bytes || 0);
+    renderUpdateProgress({ stage: "connecting", percent: 2, downloaded_bytes: 0, total_bytes: pendingUpdateTotalBytes, speed_mbps: 0 });
     try {
       const msg = await invoke("update_core_engine_cmd", { downloadUrl: lastUpdateInfo.latest_core_url });
       showToast(msg);
@@ -1352,6 +1385,8 @@ async function init() {
     } catch (err) {
       showToast(String(err), "err");
     } finally {
+      pendingUpdateTotalBytes = 0;
+      hideUpdateProgress();
       btn.disabled = false;
     }
   });

@@ -58,12 +58,12 @@ fn read_exe_version(path: &Path) -> Option<String> {
     }
 }
 
-fn find_best_local_installer(dir_str: &str) -> Option<(PathBuf, String)> {
+fn find_best_local_installer(dir_str: &str) -> Option<(PathBuf, String, u64)> {
     let dir = PathBuf::from(dir_str.trim());
     if !dir.is_dir() {
         return None;
     }
-    let mut best: Option<(PathBuf, String)> = None;
+    let mut best: Option<(PathBuf, String, u64)> = None;
     let Ok(entries) = fs::read_dir(&dir) else {
         return None;
     };
@@ -79,9 +79,10 @@ fn find_best_local_installer(dir_str: &str) -> Option<(PathBuf, String)> {
             .to_lowercase();
         if name.starts_with("vortexvpn-setup") && name.ends_with(".exe") {
             let ver = read_exe_version(&p).unwrap_or_else(|| "0.0.0".into());
+            let sz = fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
             match &best {
-                None => best = Some((p, ver)),
-                Some((_, b_ver)) if is_newer_version(&ver, b_ver) => best = Some((p, ver)),
+                None => best = Some((p, ver, sz)),
+                Some((_, b_ver, _)) if is_newer_version(&ver, b_ver) => best = Some((p, ver, sz)),
                 _ => {}
             }
         }
@@ -96,16 +97,17 @@ pub async fn check_updates(
 ) -> UpdateCheckResult {
     let app_version = env!("CARGO_PKG_VERSION").to_string();
     let local_found = find_best_local_installer(local_dir);
-    let (local_installer_path, local_installer_version, local_update_available) = match local_found {
-        Some((p, ver)) => {
+    let (local_installer_path, local_installer_version, local_installer_size_bytes, local_update_available) = match local_found {
+        Some((p, ver, sz)) => {
             let newer = is_newer_version(&ver, &app_version);
             (
                 Some(p.to_string_lossy().to_string()),
                 Some(ver),
+                if sz > 0 { Some(sz) } else { None },
                 newer,
             )
         }
-        None => (None, None, false),
+        None => (None, None, None, false),
     };
 
     let client = reqwest::Client::builder()
@@ -117,6 +119,7 @@ pub async fn check_updates(
     // Check remote GitHub Releases (thenudasahas2008/VortexVPN-PC) or optional custom manifest JSON
     let mut remote_app_version = None;
     let mut remote_app_url = None;
+    let mut remote_app_size_bytes = None;
     let mut remote_app_available = false;
     let mut release_notes = None;
     let m_url = if manifest_url.trim().is_empty() {
@@ -127,10 +130,11 @@ pub async fn check_updates(
     if m_url.starts_with("http://") || m_url.starts_with("https://") {
         if let Ok(resp) = client.get(m_url).send().await {
             if let Ok(v) = resp.json::<Value>().await {
-                if let Some((ver, dl, notes)) = extract_remote_release_info(&v) {
+                if let Some((ver, dl, notes, sz)) = extract_remote_release_info(&v) {
                     remote_app_available = is_newer_version(&ver, &app_version);
                     remote_app_version = Some(ver);
                     remote_app_url = Some(dl);
+                    remote_app_size_bytes = sz;
                     release_notes = notes;
                 }
             }
@@ -140,6 +144,7 @@ pub async fn check_updates(
     // Check latest official sing-box release
     let mut latest_core_version = None;
     let mut latest_core_url = None;
+    let mut latest_core_size_bytes = None;
     let mut core_update_available = false;
     let cur_core_num = current_core_version
         .split_whitespace()
@@ -154,13 +159,16 @@ pub async fn check_updates(
         if let Ok(v) = resp.json::<Value>().await {
             if let Some(tag) = v["tag_name"].as_str() {
                 let clean_tag = tag.trim_start_matches(['v', 'V']).to_string();
-                let asset_url = v["assets"]
+                let asset_info = v["assets"]
                     .as_array()
                     .and_then(|arr| {
                         arr.iter().find_map(|a| {
                             let n = a["name"].as_str()?;
                             if n.ends_with("windows-amd64.zip") {
-                                a["browser_download_url"].as_str().map(|s| s.to_string())
+                                Some((
+                                    a["browser_download_url"].as_str().map(|s| s.to_string())?,
+                                    a["size"].as_u64(),
+                                ))
                             } else {
                                 None
                             }
@@ -168,7 +176,10 @@ pub async fn check_updates(
                     });
                 core_update_available = is_newer_version(&clean_tag, cur_core_num);
                 latest_core_version = Some(clean_tag);
-                latest_core_url = asset_url;
+                if let Some((u, sz)) = asset_info {
+                    latest_core_url = Some(u);
+                    latest_core_size_bytes = sz;
+                }
             }
         }
     }
@@ -178,34 +189,44 @@ pub async fn check_updates(
         core_version: cur_core_num.to_string(),
         local_installer_path,
         local_installer_version,
+        local_installer_size_bytes,
         local_update_available,
         remote_app_version,
         remote_app_url,
+        remote_app_size_bytes,
         remote_app_available,
         release_notes,
         latest_core_version,
         latest_core_url,
+        latest_core_size_bytes,
         core_update_available,
     }
 }
 
-fn extract_remote_release_info(v: &Value) -> Option<(String, String, Option<String>)> {
+fn extract_remote_release_info(v: &Value) -> Option<(String, String, Option<String>, Option<u64>)> {
     let ver = v["version"]
         .as_str()
         .or_else(|| v["tag_name"].as_str())?
         .trim()
         .trim_start_matches(['v', 'V'])
         .to_string();
-    let asset_dl = v["assets"].as_array().and_then(|arr| {
+    let asset_match = v["assets"].as_array().and_then(|arr| {
         arr.iter().find_map(|a| {
             let n = a["name"].as_str()?;
             if n.starts_with("VortexVPN-Setup-") && n.ends_with(".exe") {
-                a["browser_download_url"].as_str().map(|s| s.to_string())
+                Some((
+                    a["browser_download_url"].as_str().map(|s| s.to_string())?,
+                    a["size"].as_u64(),
+                ))
             } else {
                 None
             }
         })
     });
+    let (asset_dl, asset_sz) = match asset_match {
+        Some((u, s)) => (Some(u), s),
+        None => (None, None),
+    };
     // GitHub API JSON returns an API metadata URL under `v["url"]`; always prefer explicit asset/download URLs first.
     let dl = v["download_url"]
         .as_str()
@@ -217,12 +238,13 @@ fn extract_remote_release_info(v: &Value) -> Option<(String, String, Option<Stri
                 .filter(|u| !u.contains("api.github.com/repos/"))
                 .map(|s| s.to_string())
         })?;
+    let sz = asset_sz.or_else(|| v["size"].as_u64());
     let notes = v["body"]
         .as_str()
         .or_else(|| v["notes"].as_str())
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
-    Some((ver, dl, notes))
+    Some((ver, dl, notes, sz))
 }
 
 pub async fn download_remote_installer(
@@ -334,7 +356,7 @@ pub async fn download_remote_installer(
     Ok(out_path.to_string_lossy().to_string())
 }
 
-pub async fn download_and_install_core(url: &str) -> Result<String, String> {
+pub async fn download_and_install_core(app: &AppHandle, url: &str) -> Result<String, String> {
     let paths = PortablePaths::get();
     if paths
         .root_dir
@@ -345,6 +367,17 @@ pub async fn download_and_install_core(url: &str) -> Result<String, String> {
     {
         return Err("Run VortexVPN as Administrator to update core inside Program Files".into());
     }
+
+    let _ = app.emit(
+        "vpn://update-progress",
+        json!({
+            "stage": "connecting",
+            "percent": 0,
+            "downloaded_bytes": 0,
+            "total_bytes": 0,
+            "speed_mbps": 0.0
+        }),
+    );
 
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(120))
@@ -359,7 +392,53 @@ pub async fn download_and_install_core(url: &str) -> Result<String, String> {
     if !resp.status().is_success() {
         return Err(format!("Core download HTTP {}", resp.status()));
     }
-    let bytes = resp.bytes().await.map_err(|e| format!("Read error: {e}"))?;
+    let total_bytes = resp.content_length().unwrap_or(0);
+    let mut stream = resp.bytes_stream();
+    let mut bytes: Vec<u8> = if total_bytes > 0 {
+        Vec::with_capacity(total_bytes as usize)
+    } else {
+        Vec::with_capacity(16 * 1024 * 1024)
+    };
+    let started = Instant::now();
+    let mut last_emit = Instant::now();
+    let mut downloaded: u64 = 0;
+
+    while let Some(chunk_res) = stream.next().await {
+        let chunk = chunk_res.map_err(|e| format!("Read error: {e}"))?;
+        downloaded += chunk.len() as u64;
+        bytes.extend_from_slice(&chunk);
+        if last_emit.elapsed() >= Duration::from_millis(75) || (total_bytes > 0 && downloaded >= total_bytes) {
+            let secs = started.elapsed().as_secs_f64().max(0.05);
+            let speed_mbps = (downloaded as f64 * 8.0) / (secs * 1_000_000.0);
+            let pct = if total_bytes > 0 {
+                ((downloaded.saturating_mul(100)) / total_bytes).min(99) as u8
+            } else {
+                ((downloaded / (256 * 1024)).min(95)) as u8
+            };
+            let _ = app.emit(
+                "vpn://update-progress",
+                json!({
+                    "stage": "downloading",
+                    "percent": pct,
+                    "downloaded_bytes": downloaded,
+                    "total_bytes": total_bytes,
+                    "speed_mbps": speed_mbps
+                }),
+            );
+            last_emit = Instant::now();
+        }
+    }
+
+    let _ = app.emit(
+        "vpn://update-progress",
+        json!({
+            "stage": "verifying",
+            "percent": 100,
+            "downloaded_bytes": downloaded,
+            "total_bytes": total_bytes.max(downloaded),
+            "speed_mbps": 0.0
+        }),
+    );
 
     let zip_path = paths.data_dir.join("_core_update.zip");
     let tmp_dir = paths.data_dir.join("_core_tmp");
@@ -438,15 +517,17 @@ mod tests {
             "body": "Release notes",
             "assets": [{
                 "name": "VortexVPN-Setup-1.0.13.exe",
+                "size": 21172468u64,
                 "browser_download_url": "https://github.com/thenudasahas2008/VortexVPN-PC/releases/download/v1.0.13/VortexVPN-Setup-1.0.13.exe"
             }]
         });
-        let (ver, dl, notes) = extract_remote_release_info(&gh_payload).unwrap();
+        let (ver, dl, notes, sz) = extract_remote_release_info(&gh_payload).unwrap();
         assert_eq!(ver, "1.0.13");
         assert_eq!(
             dl,
             "https://github.com/thenudasahas2008/VortexVPN-PC/releases/download/v1.0.13/VortexVPN-Setup-1.0.13.exe"
         );
         assert_eq!(notes.as_deref(), Some("Release notes"));
+        assert_eq!(sz, Some(21172468));
     }
 }

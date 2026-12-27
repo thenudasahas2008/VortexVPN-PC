@@ -268,13 +268,16 @@ pub struct UpdateCheckResult {
     pub core_version: String,
     pub local_installer_path: Option<String>,
     pub local_installer_version: Option<String>,
+    pub local_installer_size_bytes: Option<u64>,
     pub local_update_available: bool,
     pub remote_app_version: Option<String>,
     pub remote_app_url: Option<String>,
+    pub remote_app_size_bytes: Option<u64>,
     pub remote_app_available: bool,
     pub release_notes: Option<String>,
     pub latest_core_version: Option<String>,
     pub latest_core_url: Option<String>,
+    pub latest_core_size_bytes: Option<u64>,
     pub core_update_available: bool,
 }
 

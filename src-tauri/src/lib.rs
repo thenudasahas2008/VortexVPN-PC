@@ -534,7 +534,7 @@ async fn update_core_engine_cmd(
     if was_connected {
         let _ = core.0.disconnect(Some(&app)).await;
     }
-    let msg = updater::download_and_install_core(&download_url).await?;
+    let msg = updater::download_and_install_core(&app, &download_url).await?;
     core.0.push_log(Some(&app), msg.clone()).await;
     if was_connected {
         if let Some(pid) = active_pid {
