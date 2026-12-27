@@ -218,9 +218,9 @@ pub fn apply_kill_switch(server_ips: &[Ipv4Addr]) -> Result<(), String> {
     clear_kill_switch();
 
     let remote_block_list = compute_ipv4_complement_ranges(server_ips);
-    // Block outbound internet traffic from any source IP EXCEPT VortexTUN (172.19.0.1-172.19.0.2)
+    // Block outbound internet traffic from any source IP EXCEPT VortexTUN (172.24.0.1-172.24.0.3)
     // and excluding the VPN server IP & private LAN/loopback ranges.
-    let local_non_tun = "0.0.0.0-172.19.0.0,172.19.0.4-255.255.255.255";
+    let local_non_tun = "0.0.0.0-172.24.0.0,172.24.0.4-255.255.255.255";
 
     run_hidden(
         "netsh",
@@ -252,7 +252,7 @@ pub fn apply_kill_switch(server_ips: &[Ipv4Addr]) -> Result<(), String> {
             "action=block",
             "profile=any",
             "enable=yes",
-            "localip=::/128,::2-fdfe:dcba:9876::0,fdfe:dcba:9876::4-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
+            "localip=::/128,::2-fd24:dcba:9876::0,fd24:dcba:9876::4-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
             "remoteip=2000::/3",
         ],
     );
@@ -433,6 +433,19 @@ pub fn is_tun_interface_up() -> bool {
     run_hidden("ipconfig", &[])
         .map(|s| s.contains("VortexTUN"))
         .unwrap_or(false)
+}
+
+pub fn cleanup_own_orphan_core(core_exe: &std::path::Path) {
+    let exe_esc = core_exe.to_string_lossy().replace('\'', "''");
+    let ps = format!(
+        "Get-CimInstance Win32_Process -Filter \"Name = 'sing-box.exe'\" -ErrorAction SilentlyContinue | \
+         Where-Object {{ $_.ExecutablePath -and $_.ExecutablePath.Equals('{exe_esc}', [System.StringComparison]::OrdinalIgnoreCase) }} | \
+         ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }}"
+    );
+    let _ = Command::new("powershell")
+        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &ps])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output();
 }
 
 pub struct SingleInstanceGuard {

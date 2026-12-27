@@ -294,8 +294,8 @@ pub fn build_sing_box_config(
     };
     let mut inbounds = Vec::new();
     if mode == RoutingMode::Tun {
-        let mut tun_addrs = vec![Value::String("172.19.0.1/30".into())];
-        tun_addrs.push(Value::String("fdfe:dcba:9876::1/126".into()));
+        let mut tun_addrs = vec![Value::String("172.24.0.1/30".into())];
+        tun_addrs.push(Value::String("fd24:dcba:9876::1/126".into()));
         inbounds.push(json!({
             "type": "tun",
             "tag": "tun-in",

@@ -263,6 +263,10 @@ impl CoreState {
             return Err(format!("Config validation failed: {}", err_txt.trim()));
         }
 
+        // Clean up any orphan VortexVPN sing-box.exe before spawning a fresh tunnel
+        let core_exe_clone = paths.sing_box_exe.clone();
+        let _ = tokio::task::spawn_blocking(move || windows_net::cleanup_own_orphan_core(&core_exe_clone)).await;
+
         // Clear old log file to keep disk compact
         let _ = fs::write(&paths.core_log_file, "");
 
@@ -847,10 +851,13 @@ fn strip_ansi_codes(input: &str) -> String {
 
 pub fn read_core_log_tail(max_lines: usize) -> String {
     let paths = PortablePaths::get();
-    let Ok(txt) = fs::read_to_string(&paths.core_log_file) else {
-        return String::new();
-    };
-    let lines: Vec<&str> = txt.lines().collect();
+    let stderr_path = paths.data_dir.join("sing-box-stderr.log");
+    let stderr_txt = fs::read_to_string(&stderr_path).unwrap_or_default();
+    let log_txt = fs::read_to_string(&paths.core_log_file).unwrap_or_default();
+    let mut lines: Vec<&str> = log_txt.lines().collect();
+    if !stderr_txt.trim().is_empty() {
+        lines.extend(stderr_txt.lines());
+    }
     let start = lines.len().saturating_sub(max_lines);
     lines[start..].join("\n")
 }
