@@ -298,33 +298,23 @@ pub fn apply_kill_switch(server_ips: &[Ipv4Addr]) -> Result<(), String> {
     Ok(())
 }
 
-pub fn clear_competing_kill_switch_rules() -> usize {
-    if !is_elevated() {
-        return 0;
-    }
-    let ps = "$rules = Get-NetFirewallRule -DisplayName 'X-Tunnel-KillSwitch*' -ErrorAction SilentlyContinue; \
-              $n = ($rules | Measure-Object).Count; \
-              if ($n -gt 0) { $rules | Remove-NetFirewallRule -ErrorAction SilentlyContinue }; \
-              Write-Output $n";
-    run_hidden(
-        "powershell",
-        &["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps],
-    )
-    .ok()
-    .and_then(|s| s.trim().parse::<usize>().ok())
-    .unwrap_or(0)
-}
-
 pub fn clear_kill_switch() {
-    let _ = run_hidden(
+    let r1 = run_hidden(
         "netsh",
         &["advfirewall", "firewall", "delete", "rule", &format!("name={KS_RULE_V4}")],
     );
-    let _ = run_hidden(
+    let r2 = run_hidden(
         "netsh",
         &["advfirewall", "firewall", "delete", "rule", &format!("name={KS_RULE_V6}")],
     );
-    let _ = clear_competing_kill_switch_rules();
+    if is_elevated() {
+        let ps = if r1.is_err() || r2.is_err() {
+            "Get-NetFirewallRule -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -like 'VortexVPN_KillSwitch_*' -or $_.DisplayName -like 'X-Tunnel-KillSwitch*' } | Remove-NetFirewallRule -ErrorAction SilentlyContinue"
+        } else {
+            "Get-NetFirewallRule -DisplayName 'X-Tunnel-KillSwitch*' -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue"
+        };
+        let _ = run_hidden("powershell", &["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps]);
+    }
 }
 
 pub fn kill_switch_rules_present() -> bool {
@@ -491,60 +481,67 @@ pub fn is_tun_interface_up() -> bool {
         .unwrap_or(false)
 }
 
-pub fn detect_physical_default_interface() -> Option<String> {
-    let ps = "Get-NetRoute -AddressFamily IPv4 -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue | \
-              Sort-Object RouteMetric, InterfaceMetric | \
-              ForEach-Object { \
-                $adp = Get-NetAdapter -InterfaceIndex $_.InterfaceIndex -ErrorAction SilentlyContinue; \
-                if ($adp -and $adp.HardwareInterface -and $adp.Status -eq 'Up' -and $adp.InterfaceDescription -notmatch 'sing-tun|Wintun|TUN|TAP|WireGuard|Vortex|X-Tunnel|Hyper-V|Loopback|Virtual') { \
-                  $adp.Name; break \
-                } \
-              }";
-    let out = run_hidden(
-        "powershell",
-        &["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps],
-    )
-    .ok()?;
-    out.lines()
-        .map(str::trim)
-        .find(|s| !s.is_empty())
-        .map(|s| s.to_string())
+pub struct ConnectPreflightResult {
+    pub physical_iface: Option<String>,
+    pub competing_adapters: Vec<String>,
+    pub cleared_fw_rules: usize,
 }
 
-pub fn detect_competing_vpn_adapters() -> Vec<String> {
-    let ps = "Get-NetRoute -AddressFamily IPv4 -DestinationPrefix '0.0.0.0/0','0.0.0.0/1' -ErrorAction SilentlyContinue | \
-              ForEach-Object { \
-                $adp = Get-NetAdapter -InterfaceIndex $_.InterfaceIndex -ErrorAction SilentlyContinue; \
-                if ($adp -and $adp.Status -eq 'Up' -and $adp.Name -ne 'VortexTUN' -and ($adp.Name -match 'TUN|TAP|X-Tunnel|WireGuard' -or $adp.InterfaceDescription -match 'sing-tun|Wintun|TAP-Windows|WireGuard|X-Tunnel')) { \
-                  $adp.Name \
-                } \
-              } | Select-Object -Unique";
-    run_hidden(
-        "powershell",
-        &["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps],
-    )
-    .ok()
-    .map(|out| {
-        out.lines()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(|s| s.to_string())
-            .collect()
-    })
-    .unwrap_or_default()
-}
-
-pub fn cleanup_own_orphan_core(core_exe: &std::path::Path) {
+/// Runs orphan cleanup, firewall rule cleanup & adapter detection in a single PowerShell VM
+/// instead of spawning 4 concurrent PowerShell processes on every connect/switch.
+pub fn run_connect_preflight(core_exe: &std::path::Path) -> ConnectPreflightResult {
     let exe_esc = core_exe.to_string_lossy().replace('\'', "''");
+    let elev = if is_elevated() { "1" } else { "0" };
     let ps = format!(
-        "Get-CimInstance Win32_Process -Filter \"Name = 'sing-box.exe'\" -ErrorAction SilentlyContinue | \
-         Where-Object {{ $_.ExecutablePath -and $_.ExecutablePath.Equals('{exe_esc}', [System.StringComparison]::OrdinalIgnoreCase) }} | \
-         ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }}"
+        "Get-CimInstance Win32_Process -Filter \"Name = 'sing-box.exe'\" -ErrorAction SilentlyContinue | Where-Object {{ $_.ExecutablePath -and $_.ExecutablePath.Equals('{exe_esc}', [System.StringComparison]::OrdinalIgnoreCase) }} | ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }}; \
+         $fwCount = 0; \
+         if ({elev} -eq 1) {{ \
+           $rules = Get-NetFirewallRule -DisplayName 'X-Tunnel-KillSwitch*' -ErrorAction SilentlyContinue; \
+           $fwCount = ($rules | Measure-Object).Count; \
+           if ($fwCount -gt 0) {{ $rules | Remove-NetFirewallRule -ErrorAction SilentlyContinue }} \
+         }}; \
+         $phys = ''; \
+         $comp = @(); \
+         $routes = Get-NetRoute -AddressFamily IPv4 -DestinationPrefix '0.0.0.0/0','0.0.0.0/1' -ErrorAction SilentlyContinue | Sort-Object RouteMetric, InterfaceMetric; \
+         foreach ($r in $routes) {{ \
+           $adp = Get-NetAdapter -InterfaceIndex $r.InterfaceIndex -ErrorAction SilentlyContinue; \
+           if (-not $adp -or $adp.Status -ne 'Up') {{ continue }}; \
+           if (-not $phys -and $r.DestinationPrefix -eq '0.0.0.0/0' -and $adp.HardwareInterface -and $adp.InterfaceDescription -notmatch 'sing-tun|Wintun|TUN|TAP|WireGuard|Vortex|X-Tunnel|Hyper-V|Loopback|Virtual') {{ \
+             $phys = $adp.Name \
+           }}; \
+           if ($adp.Name -ne 'VortexTUN' -and ($adp.Name -match 'TUN|TAP|X-Tunnel|WireGuard' -or $adp.InterfaceDescription -match 'sing-tun|Wintun|TAP-Windows|WireGuard|X-Tunnel')) {{ \
+             $comp += $adp.Name \
+           }} \
+         }}; \
+         Write-Output \"IFACE=$phys\"; \
+         Write-Output \"COMP=$((@($comp | Select-Object -Unique)) -join '|')\"; \
+         Write-Output \"FW=$fwCount\""
     );
-    let _ = Command::new("powershell")
-        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &ps])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output();
+    let mut res = ConnectPreflightResult {
+        physical_iface: None,
+        competing_adapters: Vec::new(),
+        cleared_fw_rules: 0,
+    };
+    if let Ok(out) = run_hidden("powershell", &["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &ps]) {
+        for line in out.lines() {
+            let trimmed = line.trim();
+            if let Some(v) = trimmed.strip_prefix("IFACE=") {
+                if !v.trim().is_empty() {
+                    res.physical_iface = Some(v.trim().to_string());
+                }
+            } else if let Some(v) = trimmed.strip_prefix("COMP=") {
+                res.competing_adapters = v
+                    .split('|')
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.to_string())
+                    .collect();
+            } else if let Some(v) = trimmed.strip_prefix("FW=") {
+                res.cleared_fw_rules = v.trim().parse::<usize>().unwrap_or(0);
+            }
+        }
+    }
+    res
 }
 
 pub struct SingleInstanceGuard {

@@ -242,8 +242,11 @@ function renderTelemetry() {
   $("sidebar-mode").textContent = isTun ? "Full System" : "Proxy";
   $("sidebar-ks").textContent = t.kill_switch_active ? "Locked" : "Always On";
 
-  const activeProf =
-    state.profiles.find((p) => p.id === (t.profile_id || state.settings?.selected_profile_id)) || null;
+  const targetProfileId =
+    t.phase === "disconnected"
+      ? state.settings?.selected_profile_id || t.profile_id
+      : t.profile_id || state.settings?.selected_profile_id;
+  const activeProf = state.profiles.find((p) => p.id === targetProfileId) || null;
   if (activeProf) {
     $("hero-profile-name").textContent = activeProf.name;
     $("hero-subtitle").textContent = `${activeProf.protocol.toUpperCase()} • ${activeProf.server}:${activeProf.port}${activeProf.sni ? ` • SNI: ${activeProf.sni}` : ""}`;
@@ -1368,6 +1371,7 @@ async function init() {
   });
   let prevStage = "";
   await listen("vpn://speedtest-progress", (ev) => {
+    if (!speedTestRunning) return;
     const p = ev.payload;
     if (p.stage !== prevStage) {
       stWaveSamples = [];

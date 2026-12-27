@@ -233,7 +233,14 @@ impl CoreState {
 
         // Resolve VPN server IPv4 BEFORE firewall Kill Switch locks non-TUN interfaces
         let server_ips: Vec<Ipv4Addr> = if !profile.server.trim().is_empty() && profile.server != "custom" {
-            windows_net::resolve_server_ipv4s(&profile.server, profile.port)
+            let ips = windows_net::resolve_server_ipv4s(&profile.server, profile.port);
+            if ips.is_empty() {
+                return Err(format!(
+                    "Could not resolve server IPv4 for '{}'. Check your internet connection.",
+                    profile.server.trim()
+                ));
+            }
+            ips
         } else {
             Vec::new()
         };
@@ -254,24 +261,23 @@ impl CoreState {
                 .await;
         }
 
-        // Run orphan cleanup, firewall rule cleanup & adapter probing concurrently to cut connect latency
+        // Single-shot preflight: kills orphan core, clears competing firewall rules & probes physical/VPN adapters
         let core_exe_clone = paths.sing_box_exe.clone();
-        let (_, iface_res, comp_res, cleared_fw) = tokio::join!(
-            tokio::task::spawn_blocking(move || windows_net::cleanup_own_orphan_core(&core_exe_clone)),
-            tokio::task::spawn_blocking(windows_net::detect_physical_default_interface),
-            tokio::task::spawn_blocking(windows_net::detect_competing_vpn_adapters),
-            tokio::task::spawn_blocking(windows_net::clear_competing_kill_switch_rules),
-        );
+        let preflight = tokio::task::spawn_blocking(move || windows_net::run_connect_preflight(&core_exe_clone))
+            .await
+            .ok();
         let _ = fs::remove_file(&paths.cache_db_file);
 
-        if let Ok(cnt) = cleared_fw {
-            if cnt > 0 {
-                self.push_log(
-                    Some(app),
-                    format!("Cleared {cnt} blocking X-Tunnel firewall rule(s) so VortexVPN can connect cleanly"),
-                )
-                .await;
-            }
+        let physical_iface = preflight.as_ref().and_then(|p| p.physical_iface.clone());
+        let competing = preflight.as_ref().map(|p| p.competing_adapters.clone()).unwrap_or_default();
+        let cleared_fw = preflight.as_ref().map(|p| p.cleared_fw_rules).unwrap_or(0);
+
+        if cleared_fw > 0 {
+            self.push_log(
+                Some(app),
+                format!("Cleared {cleared_fw} blocking X-Tunnel firewall rule(s) so VortexVPN can connect cleanly"),
+            )
+            .await;
         }
 
         let mixed_port = pick_available_port(settings.mixed_port, None);
@@ -293,7 +299,6 @@ impl CoreState {
             .await;
         }
 
-        let physical_iface = iface_res.ok().flatten();
         if let Some(ref iface) = physical_iface {
             self.push_log(
                 Some(app),
@@ -301,7 +306,6 @@ impl CoreState {
             )
             .await;
         }
-        let competing = comp_res.ok().unwrap_or_default();
         if !competing.is_empty() {
             self.push_log(
                 Some(app),
@@ -445,11 +449,7 @@ impl CoreState {
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_secs())
             .unwrap_or(0);
-        let tun_up = if settings.routing_mode == RoutingMode::Tun {
-            windows_net::is_tun_interface_up() || true
-        } else {
-            false
-        };
+        let tun_up = settings.routing_mode == RoutingMode::Tun;
 
         {
             let mut t = self.telemetry.write().await;
@@ -458,6 +458,7 @@ impl CoreState {
             t.tun_interface_up = tun_up;
             t.connected_since_epoch = Some(now_epoch);
             t.last_error = None;
+            t.tunnel_warning = None;
         }
         self.emit_telemetry(app).await;
         self.push_log(Some(app), "Tunnel connected and active").await;
@@ -503,6 +504,7 @@ impl CoreState {
         {
             let mut t = self.telemetry.write().await;
             t.phase = ConnectionPhase::Disconnected;
+            t.profile_id = None;
             t.kill_switch_active = false;
             t.tun_interface_up = false;
             t.up_bps = 0;
@@ -513,6 +515,7 @@ impl CoreState {
             t.connected_since_epoch = None;
             t.exit_ip = None;
         }
+        *self.active_profile.write().await = None;
         *self.active_conns.write().await = Vec::new();
         if let Some(a) = app {
             self.emit_telemetry(a).await;
@@ -877,6 +880,8 @@ impl CoreState {
             l.contains("ERROR")
                 && !l.contains("wsarecv:")
                 && !l.contains("use of closed network connection")
+                && !l.contains("context canceled")
+                && !l.contains(": EOF")
         }) {
             let summary = if err_line.contains("forbidden by its access permissions") {
                 "Outbound socket blocked by Windows Firewall / leftover X-Tunnel Kill Switch — quit X-Tunnel or click Emergency Reset in Settings"

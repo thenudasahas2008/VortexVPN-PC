@@ -530,7 +530,7 @@ async fn hide_to_tray(app: AppHandle, core: State<'_, SharedCore>) -> Result<(),
         let _ = win.hide();
     }
     if core.0.settings.read().await.trim_ram_on_minimize {
-        windows_net::trim_process_memory();
+        tauri::async_runtime::spawn_blocking(windows_net::trim_process_memory);
     }
     Ok(())
 }
