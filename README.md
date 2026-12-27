@@ -1,11 +1,28 @@
-# VortexVPN — High-Speed Rust Windows & Android VPN Client
+# VortexVPN PC (Windows)
 
-VortexVPN is a lightweight, low-RAM, full-system VPN client built with **Rust + Tauri v2 + sing-box + Wintun** for Windows PC and **Kotlin + Jetpack Compose + Xray-core + hev-socks5-tunnel** for Android.
+**VortexVPN PC** is a lightweight, ultra-fast Rust + Tauri v2 full-system Windows VPN client powered by `sing-box` + `Wintun`.
 
-## Features
-- **Zero-Leak Full-System Protection:** Always-on Kill Switch, DNS Leak Shield (`1.1.1.1` / DoH), and IPv6 leak blocking.
-- **Instant Full-Speed Throughput:** Jumbo virtual TUN frames (`MTU 4096` on PC, `8500` + `1 MB` buffer on Android), `TCP KeepAlive`, `60ms` fast sniff, and browser QUIC (`UDP:443`) optimization for fast Cloudflare and CDN downloads (`Steam`, `IDM`, browsers, `online-fix.me`).
-- **Multi-Protocol Support:** `VLESS` (Vision/Reality/WS/gRPC/TCP), `VMess`, `Trojan`, `Shadowsocks`, `Hysteria2`, `TUIC`, `WireGuard (.conf)`, `SSH`, and raw JSON / Subscriptions.
-- **Auto-SNI & Config Tuning:** Override Server, Port, SNI, Host Header, Transport, Path, and uTLS Fingerprint (`chrome`, `firefox`, `safari`, `randomized`) with automatic SNI certificate-mismatch handling.
-- **Mobile Call & Recents Resilience (Android):** Foreground `VpnService` with `stopWithTask="false"`, `START_STICKY`, `PARTIAL_WAKE_LOCK`, and call-resilient `ConnectivityManager.NetworkCallback` so incoming calls or swiping from Recents never drop the tunnel (disconnect strictly inside the app).
-- **Ookla-Style Speedometer & Multi-Mirror Speed Test:** Automatic CDN fallback across Cloudflare, OVH, and HTTP upload sinks.
+## Download & Install (Windows 10 / 11 64-bit)
+1. Go to the **[Latest Releases Page](https://github.com/thenudasahas2008/VortexVPN-PC/releases/latest)**.
+2. Download **`VortexVPN-Setup-1.0.9.exe`**.
+3. Run the installer, click **Next -> Install**, and launch **VortexVPN** (can be uninstalled cleanly anytime from Windows Control Panel / Settings).
+
+> **Automatic Updates:** VortexVPN PC automatically checks this repository's GitHub Releases on startup and pops up a one-click **Install Update Now** prompt whenever a new version is published. You can also check anytime under **Settings -> Check for Updates**.
+
+## Key Features
+- **Full-System Zero-Leak Shield:** Captures all Windows apps, games (Steam, Xbox/store networking), download managers (IDM), and browsers via Wintun with always-on Kill Switch, DNS Leak Shield (`1.1.1.1`), and IPv6 leak blocking.
+- **Instant Full-Speed Throughput:** Jumbo `4096` virtual TUN frame MTU + `60ms` fast sniff + warn-level logging for immediate saturation on Steam, IDM, and large CDN downloads/uploads.
+- **Site Unblock & Speed Optimization:** Blocks browser QUIC (`UDP:443`) for fast HTTP/2 Cloudflare loading (`online-fix.me` preconfigured, multi-line domain rules with instant **Save & Apply**).
+- **All Protocols Supported:** `VLESS` (Reality / Vision / WS / gRPC / TCP), `VMess`, `Trojan`, `Shadowsocks`, `Hysteria2`, `TUIC`, `WireGuard (.conf)`, `SSH`, raw `sing-box` JSON & Subscription links.
+- **Ookla-Style 270° Speedometer:** Built-in multi-mirror Speed Test (Cloudflare + OVH + HTTP upload fallback) and live 60-second Download/Upload Mbps chart.
+
+## Related Repository
+- **Android Mobile Edition:** [VortexVPN-Mobile](https://github.com/thenudasahas2008/VortexVPN-Mobile)
+
+## Build from Source
+Requirements: Rust toolchain, Windows SDK, NSIS (optional for setup `.exe`), and `sing-box.exe` + `wintun.dll` in `core/`.
+```powershell
+cd src-tauri
+cargo test
+cargo build --release
+```

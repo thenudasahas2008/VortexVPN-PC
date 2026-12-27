@@ -1,5 +1,6 @@
 package com.zyrox.vortexvpn
 
+import com.zyrox.vortexvpn.core.AppUpdateManager
 import com.zyrox.vortexvpn.core.UriParser
 import com.zyrox.vortexvpn.core.XrayConfigBuilder
 import com.zyrox.vortexvpn.data.AppSettings
@@ -10,6 +11,7 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -72,5 +74,13 @@ class UriParserAndConfigTest {
         val wg = UriParser.parseImportText(wgConf, "WG").getOrThrow()
         assertEquals(ProtocolKind.WIREGUARD, wg.first().protocol)
         assertEquals(51820, wg.first().port)
+    }
+
+    @Test
+    fun comparesMobileSemverCleanly() {
+        assertTrue(AppUpdateManager.isNewerVersion("v1.0.3", "1.0.2"))
+        assertTrue(AppUpdateManager.isNewerVersion("1.1.0", "1.0.9"))
+        assertFalse(AppUpdateManager.isNewerVersion("1.0.2", "1.0.2"))
+        assertFalse(AppUpdateManager.isNewerVersion("1.0.1", "1.0.2"))
     }
 }

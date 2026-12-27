@@ -111,12 +111,13 @@ pub async fn check_updates(
         .build()
         .unwrap_or_default();
 
-    // Optional remote app manifest JSON: { "version": "1.0.2", "url": "https://.../VortexVPN-Setup-1.0.2.exe" }
+    // Check remote GitHub Releases (thenudasahas2008/VortexVPN-PC) or optional custom manifest JSON
     let mut remote_app_version = None;
     let mut remote_app_url = None;
     let mut remote_app_available = false;
+    let mut release_notes = None;
     let m_url = if manifest_url.trim().is_empty() {
-        "https://api.github.com/repos/thenudasahas2008/VortexVPN/releases/latest"
+        "https://api.github.com/repos/thenudasahas2008/VortexVPN-PC/releases/latest"
     } else {
         manifest_url.trim()
     };
@@ -145,6 +146,11 @@ pub async fn check_updates(
                     remote_app_available = is_newer_version(ver, &app_version);
                     remote_app_version = Some(ver.trim_start_matches(['v', 'V']).to_string());
                     remote_app_url = Some(dl.to_string());
+                    release_notes = v["body"]
+                        .as_str()
+                        .or_else(|| v["notes"].as_str())
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty());
                 }
             }
         }
@@ -195,6 +201,7 @@ pub async fn check_updates(
         remote_app_version,
         remote_app_url,
         remote_app_available,
+        release_notes,
         latest_core_version,
         latest_core_url,
         core_update_available,

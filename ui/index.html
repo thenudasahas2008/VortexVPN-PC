@@ -20,7 +20,7 @@
         </div>
         <div class="brand-text" data-tauri-drag-region>
           <span class="brand-name">VortexVPN</span>
-          <span class="brand-tag">v1.0.8</span>
+          <span class="brand-tag">v1.0.9</span>
         </div>
       </div>
 
@@ -620,7 +620,7 @@
                   </div>
                 </div>
                 <div class="settings-col">
-                  <div id="update-status-box" class="site-check-result">App v1.0.6 • Click Check for Updates to scan local installer &amp; core engine.</div>
+                  <div id="update-status-box" class="site-check-result">App v1.0.9 • Auto-checks GitHub Releases &amp; local installer folder.</div>
                   <div class="action-bar">
                     <button id="btn-check-updates" type="button" class="btn-secondary">Check for Updates</button>
                     <button id="btn-apply-app-update" type="button" class="btn-primary" hidden>Install App Update</button>
@@ -780,6 +780,22 @@
       <div class="modal-foot">
         <button type="submit" value="cancel" class="btn-secondary" autofocus>Cancel</button>
         <button type="submit" value="delete" class="btn-danger">Delete</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- MODAL 5: AUTO-UPDATE AVAILABLE POPUP -->
+  <dialog id="dlg-update-available" aria-labelledby="dlg-upd-title" closedby="any">
+    <form method="dialog" class="modal-form modal-compact">
+      <div class="modal-head">
+        <h1 id="dlg-upd-title">New VortexVPN Update Available</h1>
+        <button type="button" class="icon-close" data-close-dialog="dlg-update-available" aria-label="Close dialog">&times;</button>
+      </div>
+      <p id="dlg-upd-summary" class="modal-desc">A newer version is ready to download and install.</p>
+      <pre id="dlg-upd-notes" class="log-pre" style="max-height: 160px; margin: 0 0 12px;"></pre>
+      <div class="modal-foot">
+        <button type="button" class="btn-secondary" data-close-dialog="dlg-update-available">Later</button>
+        <button id="btn-popup-install-update" type="button" class="btn-primary">Install Update Now</button>
       </div>
     </form>
   </dialog>

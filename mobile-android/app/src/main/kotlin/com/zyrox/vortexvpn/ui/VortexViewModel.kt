@@ -4,9 +4,12 @@ import android.app.Application
 import android.content.ClipboardManager
 import android.content.Context
 import android.net.Uri
+import android.os.Build
 import android.os.PowerManager
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.zyrox.vortexvpn.core.AppUpdateManager
+import com.zyrox.vortexvpn.core.MobileUpdateInfo
 import com.zyrox.vortexvpn.core.SpeedTestEngine
 import com.zyrox.vortexvpn.core.UriParser
 import com.zyrox.vortexvpn.data.AppSettings
@@ -19,6 +22,7 @@ import com.zyrox.vortexvpn.vpn.VpnRuntimeState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -55,8 +59,97 @@ class VortexViewModel(app: Application) : AndroidViewModel(app) {
     private val _isCheckingSite = MutableStateFlow(false)
     val isCheckingSite: StateFlow<Boolean> = _isCheckingSite.asStateFlow()
 
+    private val _updateInfo = MutableStateFlow<MobileUpdateInfo?>(null)
+    val updateInfo: StateFlow<MobileUpdateInfo?> = _updateInfo.asStateFlow()
+
+    private val _showUpdateDialog = MutableStateFlow(false)
+    val showUpdateDialog: StateFlow<Boolean> = _showUpdateDialog.asStateFlow()
+
+    private val _isCheckingUpdates = MutableStateFlow(false)
+    val isCheckingUpdates: StateFlow<Boolean> = _isCheckingUpdates.asStateFlow()
+
+    private val _isDownloadingUpdate = MutableStateFlow(false)
+    val isDownloadingUpdate: StateFlow<Boolean> = _isDownloadingUpdate.asStateFlow()
+
+    private val _updateDownloadPct = MutableStateFlow(0)
+    val updateDownloadPct: StateFlow<Int> = _updateDownloadPct.asStateFlow()
+
     init {
         VpnRuntimeState.setSpeedTests(store.loadSpeedTests())
+        // Silent background check at launch — pops up update modal automatically if newer APK is released
+        viewModelScope.launch {
+            delay(1600)
+            checkForUpdates(silent = true, openPopupIfAvailable = true)
+        }
+    }
+
+    fun getCurrentVersionName(): String {
+        val app = getApplication<Application>()
+        return runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                app.packageManager.getPackageInfo(app.packageName, android.content.pm.PackageManager.PackageInfoFlags.of(0)).versionName
+            } else {
+                @Suppress("DEPRECATION")
+                app.packageManager.getPackageInfo(app.packageName, 0).versionName
+            }
+        }.getOrNull() ?: "1.0.2"
+    }
+
+    fun dismissUpdateDialog() {
+        _showUpdateDialog.value = false
+    }
+
+    fun checkForUpdates(silent: Boolean = false, openPopupIfAvailable: Boolean = true) {
+        if (_isCheckingUpdates.value) return
+        _isCheckingUpdates.value = true
+        viewModelScope.launch {
+            val viaVpn = telemetry.value.phase == ConnectionPhase.CONNECTED
+            val res = AppUpdateManager.checkLatestRelease(
+                currentVersion = getCurrentVersionName(),
+                viaVpn = viaVpn,
+                httpPort = _settings.value.httpPort
+            )
+            res.onSuccess { info ->
+                _updateInfo.value = info
+                if (info.updateAvailable && openPopupIfAvailable) {
+                    _showUpdateDialog.value = true
+                } else if (!silent) {
+                    showMessage(
+                        if (info.updateAvailable) "New version v${info.latestVersion} available!"
+                        else "You are on the latest version (v${info.currentVersion})"
+                    )
+                }
+            }.onFailure { err ->
+                if (!silent) showMessage("Update check failed: ${err.message}")
+            }
+            _isCheckingUpdates.value = false
+        }
+    }
+
+    fun downloadAndInstallUpdate() {
+        val url = _updateInfo.value?.apkDownloadUrl ?: return
+        if (_isDownloadingUpdate.value) return
+        _isDownloadingUpdate.value = true
+        _updateDownloadPct.value = 0
+        viewModelScope.launch {
+            val viaVpn = telemetry.value.phase == ConnectionPhase.CONNECTED
+            val res = AppUpdateManager.downloadApk(
+                context = getApplication(),
+                downloadUrl = url,
+                viaVpn = viaVpn,
+                httpPort = _settings.value.httpPort,
+                onProgress = { pct -> _updateDownloadPct.value = pct }
+            )
+            _isDownloadingUpdate.value = false
+            res.onSuccess { file ->
+                _showUpdateDialog.value = false
+                AppUpdateManager.launchApkInstaller(getApplication(), file).onFailure { err ->
+                    showMessage("Installer launch error: ${err.message}")
+                }
+            }.onFailure { err ->
+                showMessage("Update download failed: ${err.message}")
+            }
+        }
     }
 
     fun clearToast() {

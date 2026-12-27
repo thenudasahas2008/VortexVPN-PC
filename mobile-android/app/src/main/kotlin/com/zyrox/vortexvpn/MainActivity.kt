@@ -19,16 +19,21 @@ import androidx.activity.viewModels
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ListAlt
 import androidx.compose.material.icons.rounded.MonitorHeart
@@ -36,7 +41,11 @@ import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
@@ -44,6 +53,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -112,6 +122,10 @@ private fun VortexMobileRoot(
     val snackState = remember { SnackbarHostState() }
     val toastMsg by vm.toast.collectAsState()
     val profiles by vm.profiles.collectAsState()
+    val showUpdateDialog by vm.showUpdateDialog.collectAsState()
+    val updateInfo by vm.updateInfo.collectAsState()
+    val isDownloadingUpdate by vm.isDownloadingUpdate.collectAsState()
+    val updateDownloadPct by vm.updateDownloadPct.collectAsState()
 
     var currentTab by remember { mutableIntStateOf(0) }
     var pendingConnectProfileId by remember { mutableStateOf<String?>(null) }
@@ -201,7 +215,7 @@ private fun VortexMobileRoot(
                             .background(VortexColors.Cyan.copy(alpha = 0.14f))
                             .padding(horizontal = 6.dp, vertical = 2.dp)
                     ) {
-                        Text("v1.0.1", color = VortexColors.Cyan, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                        Text("v1.0.2", color = VortexColors.Cyan, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                     }
                 }
                 Text(
@@ -282,6 +296,67 @@ private fun VortexMobileRoot(
             onImportUrl = { url, grp ->
                 vm.importSubscriptionUrl(url, grp)
                 showSubDialog = false
+            }
+        )
+    }
+
+    if (showUpdateDialog && updateInfo?.updateAvailable == true) {
+        val info = updateInfo!!
+        AlertDialog(
+            onDismissRequest = { if (!isDownloadingUpdate) vm.dismissUpdateDialog() },
+            containerColor = VortexColors.BgCard,
+            title = {
+                Text(
+                    "VortexVPN v${info.latestVersion} Available",
+                    color = VortexColors.TextPrimary,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "A new mobile update is ready (current v${info.currentVersion}).",
+                        color = VortexColors.TextSecondary,
+                        fontSize = 12.5.sp
+                    )
+                    if (!info.releaseNotes.isNullOrBlank()) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(VortexColors.BgInput)
+                                .padding(10.dp)
+                                .verticalScroll(rememberScrollState())
+                        ) {
+                            Text(info.releaseNotes, color = VortexColors.TextSecondary, fontSize = 11.5.sp)
+                        }
+                    }
+                    if (isDownloadingUpdate) {
+                        LinearProgressIndicator(
+                            progress = { (updateDownloadPct / 100f).coerceIn(0f, 1f) },
+                            modifier = Modifier.fillMaxWidth().height(6.dp).clip(CircleShape),
+                            color = VortexColors.Cyan,
+                            trackColor = VortexColors.BgInput
+                        )
+                        Text("Downloading APK... $updateDownloadPct%", color = VortexColors.Cyan, fontSize = 11.5.sp)
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = { vm.downloadAndInstallUpdate() },
+                    enabled = !isDownloadingUpdate,
+                    colors = ButtonDefaults.buttonColors(containerColor = VortexColors.Emerald, contentColor = Color(0xFF031A11))
+                ) {
+                    Text(if (isDownloadingUpdate) "Downloading..." else "Download & Install", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                if (!isDownloadingUpdate) {
+                    TextButton(onClick = { vm.dismissUpdateDialog() }) {
+                        Text("Later", color = VortexColors.TextSecondary)
+                    }
+                }
             }
         )
     }

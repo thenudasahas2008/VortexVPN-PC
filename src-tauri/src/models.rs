@@ -270,6 +270,7 @@ pub struct UpdateCheckResult {
     pub remote_app_version: Option<String>,
     pub remote_app_url: Option<String>,
     pub remote_app_available: bool,
+    pub release_notes: Option<String>,
     pub latest_core_version: Option<String>,
     pub latest_core_url: Option<String>,
     pub core_update_available: bool,

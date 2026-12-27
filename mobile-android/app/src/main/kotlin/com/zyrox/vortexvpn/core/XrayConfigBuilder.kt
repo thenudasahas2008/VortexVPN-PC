@@ -333,9 +333,9 @@ object XrayConfigBuilder {
                     put("8", buildJsonObject {
                         put("handshake", 4)
                         put("connIdle", 300)
-                        put("uplinkOnly", 1)
-                        put("downlinkOnly", 1)
-                        put("bufferSize", 2048)
+                        put("uplinkOnly", 2)
+                        put("downlinkOnly", 2)
+                        put("bufferSize", 4096)
                     })
                 })
                 put("system", buildJsonObject {

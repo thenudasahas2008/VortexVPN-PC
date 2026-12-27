@@ -907,15 +907,17 @@ async function init() {
   $("btn-save-rules")?.addEventListener("click", saveAllSettings);
   $("settings-form")?.addEventListener("submit", (e) => e.preventDefault());
 
-  // App & Core Updates
+  // App & Core Updates (Auto-checks on startup + manual Settings check)
   let lastUpdateInfo = null;
-  $("btn-check-updates").addEventListener("click", async () => {
+  async function runUpdateCheck({ silent = false, showPopupIfAvailable = false } = {}) {
     const btn = $("btn-check-updates");
     const box = $("update-status-box");
-    btn.disabled = true;
-    btn.textContent = "Checking...";
-    box.className = "site-check-result";
-    box.textContent = "Scanning local installer folder & sing-box releases...";
+    if (!silent) {
+      btn.disabled = true;
+      btn.textContent = "Checking...";
+      box.className = "site-check-result";
+      box.textContent = "Scanning GitHub Releases, local installer & sing-box releases...";
+    }
     try {
       const u = await invoke("check_updates_cmd");
       lastUpdateInfo = u;
@@ -923,14 +925,17 @@ async function init() {
       const coreBtn = $("btn-update-core");
 
       let notes = [`App v${u.app_version}`, `Core v${u.core_version}`];
+      let newerVer = null;
       if (u.remote_app_available && u.remote_app_url) {
         appBtn.hidden = false;
-        appBtn.textContent = `Install Remote v${u.remote_app_version}`;
-        notes.push(`Remote update v${u.remote_app_version} ready`);
+        appBtn.textContent = `Install Update v${u.remote_app_version}`;
+        notes.push(`GitHub Release v${u.remote_app_version} ready`);
+        newerVer = u.remote_app_version;
       } else if (u.local_update_available && u.local_installer_path) {
         appBtn.hidden = false;
         appBtn.textContent = `Install Update v${u.local_installer_version}`;
         notes.push(`Local setup v${u.local_installer_version} ready`);
+        newerVer = u.local_installer_version;
       } else if (u.local_installer_path) {
         appBtn.hidden = false;
         appBtn.textContent = `Reinstall / Repair v${u.local_installer_version}`;
@@ -950,20 +955,35 @@ async function init() {
 
       box.className = `site-check-result ${(u.local_update_available || u.remote_app_available || u.core_update_available) ? "ok" : ""}`;
       box.textContent = notes.join(" • ");
-    } catch (err) {
-      box.className = "site-check-result err";
-      box.textContent = String(err);
-    } finally {
-      btn.disabled = false;
-      btn.textContent = "Check for Updates";
-    }
-  });
 
-  $("btn-apply-app-update").addEventListener("click", async () => {
+      if (showPopupIfAvailable && newerVer) {
+        $("dlg-upd-summary").textContent = `VortexVPN v${newerVer} is available (currently v${u.app_version}). Install now and relaunch automatically?`;
+        $("dlg-upd-notes").textContent = u.release_notes || "Includes latest speed, stability, and UI improvements.";
+        const dlg = $("dlg-update-available");
+        if (dlg && !dlg.open) dlg.showModal();
+      }
+    } catch (err) {
+      if (!silent) {
+        box.className = "site-check-result err";
+        box.textContent = String(err);
+      }
+    } finally {
+      if (!silent) {
+        btn.disabled = false;
+        btn.textContent = "Check for Updates";
+      }
+    }
+  }
+
+  async function triggerInstallAppUpdate() {
     if (!lastUpdateInfo) return;
+    const popBtn = $("btn-popup-install-update");
+    const appBtn = $("btn-apply-app-update");
+    if (popBtn) { popBtn.disabled = true; popBtn.textContent = "Downloading & Installing..."; }
+    if (appBtn) { appBtn.disabled = true; appBtn.textContent = "Installing Update..."; }
     try {
       if (lastUpdateInfo.remote_app_available && lastUpdateInfo.remote_app_url) {
-        showToast("Downloading remote update...");
+        showToast("Downloading update from GitHub & installing...");
         await invoke("apply_remote_app_update_cmd", { downloadUrl: lastUpdateInfo.remote_app_url });
       } else if (lastUpdateInfo.local_installer_path) {
         showToast("Applying installer update & relaunching...");
@@ -971,8 +991,19 @@ async function init() {
       }
     } catch (err) {
       showToast(String(err), "err");
+      if (popBtn) { popBtn.disabled = false; popBtn.textContent = "Install Update Now"; }
+      if (appBtn) { appBtn.disabled = false; appBtn.textContent = "Install App Update"; }
     }
-  });
+  }
+
+  $("btn-check-updates").addEventListener("click", () => runUpdateCheck({ silent: false, showPopupIfAvailable: true }));
+  $("btn-apply-app-update").addEventListener("click", triggerInstallAppUpdate);
+  $("btn-popup-install-update")?.addEventListener("click", triggerInstallAppUpdate);
+
+  // Silent background check 1.8s after startup — pops up modal automatically if newer release exists
+  setTimeout(() => {
+    runUpdateCheck({ silent: true, showPopupIfAvailable: true });
+  }, 1800);
 
   $("btn-update-core").addEventListener("click", async () => {
     if (!lastUpdateInfo?.latest_core_url) return;

@@ -11,14 +11,9 @@ installer_build/*.bmp
 data/
 **/data/
 
-# Android Gradle & signing keys / native AAR caches
-mobile-android/.gradle/
-mobile-android/.kotlin/
-mobile-android/**/build/
-mobile-android/local.properties
-mobile-android/app/vortexvpn-release.jks
-mobile-android/app/libs/*.aar
-*.apk
-*.aab
+# Separate Mobile repository lives in its own repo (VortexVPN-Mobile)
+mobile-android/
+
 *.exe
 *.msi
+*.apk

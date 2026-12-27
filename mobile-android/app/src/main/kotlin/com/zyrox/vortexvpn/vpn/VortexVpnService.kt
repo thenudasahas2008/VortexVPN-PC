@@ -249,8 +249,8 @@ class VortexVpnService : VpnService() {
                   address: 127.0.0.1
                   udp: 'udp'
                 misc:
-                  task-stack-size: 81920
-                  tcp-buffer-size: 1048576
+                  task-stack-size: 131072
+                  tcp-buffer-size: 2097152
                   log-level: warn
             """.trimIndent()
             yamlFile.writeText(yaml, Charsets.UTF_8)

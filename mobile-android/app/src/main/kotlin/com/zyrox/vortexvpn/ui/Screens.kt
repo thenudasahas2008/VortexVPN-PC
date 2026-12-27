@@ -941,6 +941,10 @@ fun SettingsScreen(
     onRequestIgnoreBattery: () -> Unit
 ) {
     val saved by vm.settings.collectAsState()
+    val updateInfo by vm.updateInfo.collectAsState()
+    val isCheckingUpdates by vm.isCheckingUpdates.collectAsState()
+    val isDownloadingUpdate by vm.isDownloadingUpdate.collectAsState()
+    val updateDownloadPct by vm.updateDownloadPct.collectAsState()
     var draft by remember(saved) { mutableStateOf(saved) }
     var mtuText by remember(saved.mtu) { mutableStateOf(saved.mtu.toString()) }
     var priorityText by remember(saved.priorityVpnDomains) { mutableStateOf(saved.priorityVpnDomains.joinToString("\n")) }
@@ -954,6 +958,48 @@ fun SettingsScreen(
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        VortexCard {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("App Updates (GitHub Releases)", color = VortexColors.TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                val verStr = vm.getCurrentVersionName()
+                val statusText = when {
+                    isDownloadingUpdate -> "Downloading APK... $updateDownloadPct%"
+                    updateInfo?.updateAvailable == true -> "New update v${updateInfo?.latestVersion} available (current v$verStr)"
+                    updateInfo != null -> "Up to date (v$verStr • latest GitHub v${updateInfo?.latestVersion ?: verStr})"
+                    else -> "Installed v$verStr • Auto-checks thenudasahas2008/VortexVPN-Mobile"
+                }
+                Text(statusText, color = if (updateInfo?.updateAvailable == true) VortexColors.Emerald else VortexColors.TextSecondary, fontSize = 12.sp)
+                if (isDownloadingUpdate) {
+                    LinearProgressIndicator(
+                        progress = { (updateDownloadPct / 100f).coerceIn(0f, 1f) },
+                        modifier = Modifier.fillMaxWidth().height(6.dp).clip(CircleShape),
+                        color = VortexColors.Cyan,
+                        trackColor = VortexColors.BgInput
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = { vm.checkForUpdates(silent = false, openPopupIfAvailable = true) },
+                        enabled = !isCheckingUpdates && !isDownloadingUpdate,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, VortexColors.Border)
+                    ) {
+                        Text(if (isCheckingUpdates) "Checking..." else "Check Updates", color = VortexColors.TextPrimary, fontSize = 12.sp)
+                    }
+                    if (updateInfo?.updateAvailable == true) {
+                        Button(
+                            onClick = { vm.downloadAndInstallUpdate() },
+                            enabled = !isDownloadingUpdate,
+                            shape = RoundedCornerShape(10.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = VortexColors.Emerald, contentColor = Color(0xFF031A11))
+                        ) {
+                            Text(if (isDownloadingUpdate) "Downloading..." else "Download & Install", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        }
+                    }
+                }
+            }
+        }
+
         VortexCard {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Background & Call Resilience", color = VortexColors.TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)

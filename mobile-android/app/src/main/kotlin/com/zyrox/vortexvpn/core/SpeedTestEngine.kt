@@ -201,7 +201,7 @@ object SpeedTestEngine {
 
             val dlJobs = List(4) {
                 async {
-                    val buf = ByteArray(32 * 1024)
+                    val buf = ByteArray(128 * 1024)
                     var mIdx = 0
                     while (!dlStop.get() && elapsedMs(dlStartNs) < dlDurationMs && mIdx < dlMirrors.size) {
                         val success = runCatching {
@@ -276,7 +276,7 @@ object SpeedTestEngine {
             val ulStop = AtomicBoolean(false)
             val ulStartNs = System.nanoTime()
             val ulDurationMs = 6500L
-            val uploadChunk = ByteArray(64 * 1024) { 0x5A.toByte() }
+            val uploadChunk = ByteArray(128 * 1024) { 0x5A.toByte() }
 
             val ulJobs = List(4) {
                 async {
@@ -288,7 +288,7 @@ object SpeedTestEngine {
                             val conn = openConn(url, proxy, 10000).apply {
                                 requestMethod = "POST"
                                 doOutput = true
-                                setChunkedStreamingMode(64 * 1024)
+                                setChunkedStreamingMode(128 * 1024)
                                 setRequestProperty("Content-Type", "application/octet-stream")
                             }
                             conn.outputStream.use { os ->
