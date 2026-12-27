@@ -1,6 +1,6 @@
 [package]
 name = "vortex_vpn"
-version = "1.0.16"
+version = "1.0.17"
 description = "High-performance Rust Windows VPN Client with TUN, Kill Switch, Xbox UDP NAT, Live Telemetry & Speed Test"
 authors = ["ZYROX"]
 edition = "2021"

@@ -20,7 +20,7 @@
         </div>
         <div class="brand-text" data-tauri-drag-region>
           <span class="brand-name">VortexVPN</span>
-          <span class="brand-tag">v1.0.16</span>
+          <span class="brand-tag">v1.0.17</span>
         </div>
       </div>
 
@@ -632,7 +632,7 @@
                   </div>
                 </div>
                 <div class="settings-col">
-                  <div id="update-status-box" class="site-check-result">App v1.0.16 • Auto-checks GitHub Releases &amp; local installer folder.</div>
+                  <div id="update-status-box" class="site-check-result">App v1.0.17 • Auto-checks GitHub Releases &amp; local installer folder.</div>
                   <div id="upd-settings-progress" class="upd-progress-card" hidden>
                     <div class="upd-progress-head">
                       <span class="upd-progress-stage"><span class="upd-spinner" aria-hidden="true"></span><span id="upd-set-label">Preparing update...</span></span>
@@ -822,8 +822,8 @@
   </dialog>
 
   <!-- MODAL 4: CONFIRM DELETE -->
-  <dialog id="dlg-confirm-delete" aria-labelledby="dlg-del-title" closedby="any">
-    <form method="dialog" class="modal-form modal-compact">
+  <dialog id="dlg-confirm-delete" class="dialog-compact" aria-labelledby="dlg-del-title" closedby="any">
+    <form method="dialog" class="modal-form">
       <h1 id="dlg-del-title">Delete Config Profile?</h1>
       <p id="dlg-del-msg" class="modal-desc">This will remove the selected config from your local profiles.</p>
       <div class="modal-foot">
@@ -834,8 +834,8 @@
   </dialog>
 
   <!-- MODAL 5: AUTO-UPDATE AVAILABLE POPUP -->
-  <dialog id="dlg-update-available" aria-labelledby="dlg-upd-title" closedby="any">
-    <form method="dialog" class="modal-form modal-compact">
+  <dialog id="dlg-update-available" class="dialog-compact" aria-labelledby="dlg-upd-title" closedby="any">
+    <form method="dialog" class="modal-form">
       <div class="modal-head">
         <h1 id="dlg-upd-title">New VortexVPN Update Available</h1>
         <button type="button" class="icon-close" data-close-dialog="dlg-update-available" aria-label="Close dialog">&times;</button>
@@ -855,7 +855,7 @@
       </div>
       <div class="modal-foot">
         <button type="button" class="btn-secondary" data-close-dialog="dlg-update-available">Later</button>
-        <button id="btn-popup-install-update" type="button" class="btn-primary">Install Update Now</button>
+        <button id="btn-popup-install-update" type="button" class="btn-primary" autofocus>Install Update Now</button>
       </div>
     </form>
   </dialog>
