@@ -1,4 +1,4 @@
-use crate::config_builder::build_sing_box_config;
+use crate::config_builder::build_sing_box_config_with_interface;
 use crate::models::{
     ActiveConnInfo, AppSettings, ConnectionPhase, ProfilePingResult, RoutingMode, TelemetrySnapshot,
     VpnProfile,
@@ -270,12 +270,41 @@ impl CoreState {
             .await;
         }
 
-        let cfg = build_sing_box_config(
+        let physical_iface =
+            tokio::task::spawn_blocking(windows_net::detect_physical_default_interface)
+                .await
+                .ok()
+                .flatten();
+        if let Some(ref iface) = physical_iface {
+            self.push_log(
+                Some(app),
+                format!("Locked outbound traffic to physical interface: {iface}"),
+            )
+            .await;
+        }
+        let competing =
+            tokio::task::spawn_blocking(windows_net::detect_competing_vpn_adapters)
+                .await
+                .ok()
+                .unwrap_or_default();
+        if !competing.is_empty() {
+            self.push_log(
+                Some(app),
+                format!(
+                    "Notice: Another VPN adapter is active ({}) — close it if routes conflict",
+                    competing.join(", ")
+                ),
+            )
+            .await;
+        }
+
+        let cfg = build_sing_box_config_with_interface(
             profile,
             &effective_settings,
             &self.clash_secret,
             Some(effective_settings.routing_mode),
             pinned_ip.as_deref(),
+            physical_iface.as_deref(),
         )?;
         let cfg_text =
             serde_json::to_string_pretty(&cfg).map_err(|e| format!("Config JSON error: {e}"))?;
@@ -527,22 +556,29 @@ impl CoreState {
             }
 
             // Check if sing-box process died unexpectedly
-            let crashed = {
+            let crash_status = {
                 let mut guard = self.child.lock().await;
                 match guard.as_mut() {
-                    Some(c) => matches!(c.try_wait(), Ok(Some(_))),
-                    None => true,
+                    Some(c) => match c.try_wait() {
+                        Ok(Some(st)) => Some(format!("{st}")),
+                        Ok(None) => None,
+                        Err(e) => Some(format!("wait error: {e}")),
+                    },
+                    None => Some("no child process".into()),
                 }
             };
 
-            if crashed {
+            if let Some(status_txt) = crash_status {
                 let settings = self.settings.read().await.clone();
                 if !settings.auto_reconnect {
-                    self.push_log(Some(&app), "Core stopped; auto-reconnect is disabled")
+                    self.push_log(Some(&app), format!("Core stopped ({status_txt}); auto-reconnect is disabled"))
                         .await;
                     let _ = self.disconnect(Some(&app)).await;
                     break;
                 }
+
+                let tail = read_core_log_tail(6);
+                let tail_one_line = tail.lines().rev().take(2).collect::<Vec<_>>().join(" | ");
 
                 // Keep Kill Switch armed during Reconnecting so 0 bytes leak!
                 {
@@ -556,7 +592,8 @@ impl CoreState {
                 self.push_log(
                     Some(&app),
                     format!(
-                        "Tunnel dropped; Kill Switch holding traffic. Reconnecting in {}s...",
+                        "Tunnel dropped ({status_txt}). {} Reconnecting in {}s...",
+                        if tail_one_line.is_empty() { String::new() } else { format!("Reason: {tail_one_line}.") },
                         settings.reconnect_interval_secs
                     ),
                 )

@@ -218,11 +218,12 @@ pub fn apply_kill_switch(server_ips: &[Ipv4Addr]) -> Result<(), String> {
     clear_kill_switch();
 
     let remote_block_list = compute_ipv4_complement_ranges(server_ips);
-    // Block outbound internet traffic from any source IP EXCEPT VortexTUN (172.24.0.1-172.24.0.3)
-    // and excluding the VPN server IP & private LAN/loopback ranges.
-    let local_non_tun = "0.0.0.0-172.24.0.0,172.24.0.4-255.255.255.255";
+    // Block outbound internet traffic from any unicast source IP EXCEPT VortexTUN (172.24.0.1-172.24.0.3)
+    // and excluding the VPN server IP & private LAN/loopback/multicast ranges.
+    // Avoid 0.0.0.0 and 255.255.255.255 in netsh localip which triggers error (0x2) on Windows 10/11.
+    let local_non_tun = "1.0.0.0-172.24.0.0,172.24.0.4-223.255.255.255";
 
-    run_hidden(
+    let v4_netsh = run_hidden(
         "netsh",
         &[
             "advfirewall",
@@ -237,10 +238,32 @@ pub fn apply_kill_switch(server_ips: &[Ipv4Addr]) -> Result<(), String> {
             &format!("localip={local_non_tun}"),
             &format!("remoteip={remote_block_list}"),
         ],
-    )?;
+    );
+
+    if let Err(netsh_err) = v4_netsh {
+        // Fallback to NetSecurity PowerShell module if netsh advfirewall store returns (0x2)
+        let local_ps = local_non_tun
+            .split(',')
+            .map(|s| format!("'{s}'"))
+            .collect::<Vec<_>>()
+            .join(",");
+        let remote_ps = remote_block_list
+            .split(',')
+            .map(|s| format!("'{s}'"))
+            .collect::<Vec<_>>()
+            .join(",");
+        let ps = format!(
+            "New-NetFirewallRule -Name '{KS_RULE_V4}' -DisplayName '{KS_RULE_V4}' -Direction Outbound -Action Block -Profile Any -Enabled True -LocalAddress @({local_ps}) -RemoteAddress @({remote_ps}) -ErrorAction Stop | Out-Null"
+        );
+        run_hidden(
+            "powershell",
+            &["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &ps],
+        )
+        .map_err(|ps_err| format!("{netsh_err}; fallback failed: {ps_err}"))?;
+    }
 
     // Block outbound global IPv6 leaks on non-TUN interfaces
-    let _ = run_hidden(
+    if run_hidden(
         "netsh",
         &[
             "advfirewall",
@@ -252,10 +275,25 @@ pub fn apply_kill_switch(server_ips: &[Ipv4Addr]) -> Result<(), String> {
             "action=block",
             "profile=any",
             "enable=yes",
-            "localip=::/128,::2-fd24:dcba:9876::0,fd24:dcba:9876::4-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
+            "localip=fe80::/10,2000::/3",
             "remoteip=2000::/3",
         ],
-    );
+    )
+    .is_err()
+    {
+        let _ = run_hidden(
+            "powershell",
+            &[
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-Command",
+                &format!(
+                    "New-NetFirewallRule -Name '{KS_RULE_V6}' -DisplayName '{KS_RULE_V6}' -Direction Outbound -Action Block -Profile Any -Enabled True -LocalAddress @('fe80::/10','2000::/3') -RemoteAddress '2000::/3' -ErrorAction SilentlyContinue | Out-Null"
+                ),
+            ],
+        );
+    }
 
     Ok(())
 }
@@ -433,6 +471,49 @@ pub fn is_tun_interface_up() -> bool {
     run_hidden("ipconfig", &[])
         .map(|s| s.contains("VortexTUN"))
         .unwrap_or(false)
+}
+
+pub fn detect_physical_default_interface() -> Option<String> {
+    let ps = "Get-NetRoute -AddressFamily IPv4 -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue | \
+              Sort-Object RouteMetric, InterfaceMetric | \
+              ForEach-Object { \
+                $adp = Get-NetAdapter -InterfaceIndex $_.InterfaceIndex -ErrorAction SilentlyContinue; \
+                if ($adp -and $adp.HardwareInterface -and $adp.Status -eq 'Up' -and $adp.InterfaceDescription -notmatch 'sing-tun|Wintun|TUN|TAP|WireGuard|Vortex|X-Tunnel|Hyper-V|Loopback|Virtual') { \
+                  $adp.Name; break \
+                } \
+              }";
+    let out = run_hidden(
+        "powershell",
+        &["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps],
+    )
+    .ok()?;
+    out.lines()
+        .map(str::trim)
+        .find(|s| !s.is_empty())
+        .map(|s| s.to_string())
+}
+
+pub fn detect_competing_vpn_adapters() -> Vec<String> {
+    let ps = "Get-NetRoute -AddressFamily IPv4 -DestinationPrefix '0.0.0.0/0','0.0.0.0/1' -ErrorAction SilentlyContinue | \
+              ForEach-Object { \
+                $adp = Get-NetAdapter -InterfaceIndex $_.InterfaceIndex -ErrorAction SilentlyContinue; \
+                if ($adp -and $adp.Status -eq 'Up' -and $adp.Name -ne 'VortexTUN' -and ($adp.Name -match 'TUN|TAP|X-Tunnel|WireGuard' -or $adp.InterfaceDescription -match 'sing-tun|Wintun|TAP-Windows|WireGuard|X-Tunnel')) { \
+                  $adp.Name \
+                } \
+              } | Select-Object -Unique";
+    run_hidden(
+        "powershell",
+        &["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps],
+    )
+    .ok()
+    .map(|out| {
+        out.lines()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string())
+            .collect()
+    })
+    .unwrap_or_default()
 }
 
 pub fn cleanup_own_orphan_core(core_exe: &std::path::Path) {

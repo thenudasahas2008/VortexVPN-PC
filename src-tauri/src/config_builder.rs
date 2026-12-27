@@ -246,12 +246,31 @@ pub fn apply_profile_overrides(profile: &VpnProfile, settings: &AppSettings) -> 
     out
 }
 
+#[allow(dead_code)]
 pub fn build_sing_box_config(
     profile: &VpnProfile,
     settings: &AppSettings,
     clash_secret: &str,
     mode_override: Option<RoutingMode>,
     resolved_server_ip: Option<&str>,
+) -> Result<Value, String> {
+    build_sing_box_config_with_interface(
+        profile,
+        settings,
+        clash_secret,
+        mode_override,
+        resolved_server_ip,
+        None,
+    )
+}
+
+pub fn build_sing_box_config_with_interface(
+    profile: &VpnProfile,
+    settings: &AppSettings,
+    clash_secret: &str,
+    mode_override: Option<RoutingMode>,
+    resolved_server_ip: Option<&str>,
+    default_interface: Option<&str>,
 ) -> Result<Value, String> {
     let paths = PortablePaths::get();
     let mode = mode_override.unwrap_or(settings.routing_mode);
@@ -479,15 +498,21 @@ pub fn build_sing_box_config(
         config.insert("endpoints".into(), Value::Array(endpoints));
     }
     config.insert("outbounds".into(), Value::Array(outbounds));
-    config.insert(
-        "route".into(),
-        json!({
-            "rules": route_rules,
-            "default_domain_resolver": { "server": "direct-dns" },
-            "final": "proxy",
-            "auto_detect_interface": true
-        }),
+    let mut route_obj = Map::new();
+    route_obj.insert("rules".into(), Value::Array(route_rules));
+    route_obj.insert(
+        "default_domain_resolver".into(),
+        json!({ "server": "direct-dns" }),
     );
+    route_obj.insert("final".into(), Value::String("proxy".into()));
+    route_obj.insert("auto_detect_interface".into(), Value::Bool(true));
+    if let Some(iface) = default_interface.map(str::trim).filter(|s| !s.is_empty()) {
+        route_obj.insert(
+            "default_interface".into(),
+            Value::String(iface.to_string()),
+        );
+    }
+    config.insert("route".into(), Value::Object(route_obj));
 
     Ok(Value::Object(config))
 }
@@ -517,9 +542,18 @@ mod tests {
         for (idx, raw) in uris.iter().enumerate() {
             let prof = parse_import_text(raw, "Test").unwrap().remove(0);
             settings.routing_mode = RoutingMode::Tun;
-            let cfg_tun = build_sing_box_config(&prof, &settings, "sec", None, Some("1.1.1.1")).unwrap();
+            let cfg_tun = build_sing_box_config_with_interface(
+                &prof,
+                &settings,
+                "sec",
+                None,
+                Some("1.1.1.1"),
+                Some("Ethernet"),
+            )
+            .unwrap();
             assert_eq!(cfg_tun["inbounds"][0]["type"], "tun");
             assert_eq!(cfg_tun["inbounds"][0]["endpoint_independent_nat"], true);
+            assert_eq!(cfg_tun["route"]["default_interface"], "Ethernet");
             assert_eq!(cfg_tun["route"]["rules"][2]["port"], 443);
             if idx == 0 {
                 // VLESS SNI cdn.test != server 104.21.10.2 should auto-set tls.insecure = true
