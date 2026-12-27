@@ -748,6 +748,9 @@ async function init() {
       showToast(`Clipboard import failed: ${e}`, "err");
     }
   });
+  $("btn-load-file")?.addEventListener("click", () => {
+    $("file-import-input")?.click();
+  });
   $("file-import-input").addEventListener("change", async (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
