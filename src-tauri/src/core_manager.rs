@@ -251,9 +251,13 @@ impl CoreState {
                 .await;
         }
 
-        // Clean up any orphan VortexVPN sing-box.exe BEFORE probing free ports
+        // Run orphan cleanup + physical NIC & competing VPN detection concurrently to cut connect latency
         let core_exe_clone = paths.sing_box_exe.clone();
-        let _ = tokio::task::spawn_blocking(move || windows_net::cleanup_own_orphan_core(&core_exe_clone)).await;
+        let (_, iface_res, comp_res) = tokio::join!(
+            tokio::task::spawn_blocking(move || windows_net::cleanup_own_orphan_core(&core_exe_clone)),
+            tokio::task::spawn_blocking(windows_net::detect_physical_default_interface),
+            tokio::task::spawn_blocking(windows_net::detect_competing_vpn_adapters),
+        );
 
         let mixed_port = pick_available_port(settings.mixed_port, None);
         let clash_port = pick_available_port(settings.clash_api_port, Some(mixed_port));
@@ -274,11 +278,7 @@ impl CoreState {
             .await;
         }
 
-        let physical_iface =
-            tokio::task::spawn_blocking(windows_net::detect_physical_default_interface)
-                .await
-                .ok()
-                .flatten();
+        let physical_iface = iface_res.ok().flatten();
         if let Some(ref iface) = physical_iface {
             self.push_log(
                 Some(app),
@@ -286,11 +286,7 @@ impl CoreState {
             )
             .await;
         }
-        let competing =
-            tokio::task::spawn_blocking(windows_net::detect_competing_vpn_adapters)
-                .await
-                .ok()
-                .unwrap_or_default();
+        let competing = comp_res.ok().unwrap_or_default();
         if !competing.is_empty() {
             self.push_log(
                 Some(app),

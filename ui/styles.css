@@ -1015,14 +1015,36 @@ textarea.input-control {
   border-radius: 12px;
   background: var(--bg-surface);
   border: 1px solid var(--border-subtle);
+  cursor: pointer;
+  transition: border-color 0.2s ease, background-color 0.2s ease, box-shadow 0.2s ease, transform 0.12s ease;
+}
+.profile-card:hover {
+  border-color: var(--border-strong);
+  background: var(--bg-elevated);
 }
 .profile-card.is-selected {
-  border-color: rgba(34, 211, 238, 0.55);
-  background: rgba(20, 32, 50, 0.95);
+  border-color: var(--accent-cyan);
+  background: linear-gradient(135deg, rgba(34, 211, 238, 0.08), var(--bg-elevated));
+  box-shadow: 0 0 0 1px rgba(34, 211, 238, 0.22), 0 6px 18px rgba(0, 0, 0, 0.24);
 }
 .profile-card.is-active {
-  border-color: rgba(16, 185, 129, 0.65);
-  box-shadow: 0 0 0 1px rgba(16, 185, 129, 0.25);
+  border-color: var(--accent-emerald);
+  background: linear-gradient(135deg, rgba(16, 185, 129, 0.10), var(--bg-elevated));
+  box-shadow: 0 0 0 1px rgba(16, 185, 129, 0.30), 0 6px 20px rgba(0, 0, 0, 0.28);
+}
+.sel-tag {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(34, 211, 238, 0.16);
+  color: var(--accent-cyan);
+  border: 1px solid rgba(34, 211, 238, 0.35);
+}
+.sel-tag.sel-active {
+  background: rgba(16, 185, 129, 0.18);
+  color: #6ee7b7;
+  border-color: rgba(16, 185, 129, 0.45);
 }
 
 .profile-info {

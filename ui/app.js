@@ -307,11 +307,14 @@ function renderProfiles() {
     return;
   }
 
-  const connectedId = state.telemetry?.phase === "connected" ? state.telemetry.profile_id : null;
+  const phaseNow = state.telemetry?.phase || "disconnected";
+  const connectedId = phaseNow === "connected" ? state.telemetry.profile_id : null;
+  const connectingId = (phaseNow === "connecting" || phaseNow === "reconnecting") ? state.telemetry.profile_id : null;
   container.innerHTML = items
     .map((p) => {
       const isSelected = p.id === curId;
       const isActive = p.id === connectedId;
+      const isBusy = p.id === connectingId;
       const udpOk = p.protocol !== "ssh";
       let pingClass = "";
       let pingTxt = "-- ms";
@@ -319,19 +322,29 @@ function renderProfiles() {
         pingTxt = `${p.latency_ms} ms`;
         pingClass = p.latency_ms < 120 ? "ping-good" : p.latency_ms < 260 ? "ping-mid" : "ping-bad";
       }
+      const badgeHtml = isActive
+        ? `<span class="sel-tag sel-active">Active</span>`
+        : isBusy
+        ? `<span class="sel-tag">Connecting...</span>`
+        : isSelected
+        ? `<span class="sel-tag">Selected</span>`
+        : "";
+      const btnLabel = isActive ? "Disconnect" : isBusy ? "Starting..." : "Connect";
+      const btnClass = isActive ? "btn-secondary btn-sm" : "btn-primary btn-sm";
       return `
-      <article class="profile-card ${isSelected ? "is-selected" : ""} ${isActive ? "is-active" : ""}">
+      <article class="profile-card ${isSelected ? "is-selected" : ""} ${isActive ? "is-active" : ""}" data-card-id="${p.id}">
         <div class="profile-info">
           <div class="profile-top">
             <span class="proto-tag">${escapeHtml(p.protocol.toUpperCase())}</span>
             <span class="${udpOk ? "udp-tag" : "tcp-tag"}">${udpOk ? "TCP + UDP" : "TCP Only"}</span>
             <span class="profile-name">${escapeHtml(p.name)}</span>
+            ${badgeHtml}
           </div>
           <div class="profile-sub">${escapeHtml(p.server)}:${p.port} ${p.transport ? `• ${escapeHtml(p.transport)}` : ""} ${p.sni ? `• SNI: ${escapeHtml(p.sni)}` : ""} • ${escapeHtml(p.source_group)}</div>
         </div>
         <div class="profile-actions">
           <span class="ping-pill ${pingClass}">${pingTxt}</span>
-          <button type="button" class="btn-primary btn-sm" data-act="connect" data-id="${p.id}">${isActive ? "Active" : "Connect"}</button>
+          <button type="button" class="${btnClass}" data-act="connect" data-id="${p.id}" ${isBusy ? "disabled" : ""}>${btnLabel}</button>
           <button type="button" class="btn-secondary btn-sm" data-act="edit" data-id="${p.id}">Tune</button>
           <button type="button" class="btn-danger btn-sm" data-act="delete" data-id="${p.id}">Del</button>
         </div>
@@ -426,9 +439,14 @@ async function refreshMonitor() {
   } catch (_) {}
 }
 
+let connectTransitionBusy = false;
 async function handleConnectToggle(explicitProfileId = null) {
+  if (connectTransitionBusy) return;
   const phase = state.telemetry?.phase || "disconnected";
-  if (!explicitProfileId && (phase === "connected" || phase === "connecting" || phase === "reconnecting")) {
+  const activeId = state.telemetry?.profile_id || null;
+  if ((!explicitProfileId || (explicitProfileId === activeId && phase === "connected")) &&
+      (phase === "connected" || phase === "connecting" || phase === "reconnecting")) {
+    connectTransitionBusy = true;
     try {
       state.telemetry = await invoke("disconnect_vpn");
       renderTelemetry();
@@ -436,6 +454,8 @@ async function handleConnectToggle(explicitProfileId = null) {
       showToast("Disconnected safely");
     } catch (e) {
       showToast(String(e), "err");
+    } finally {
+      connectTransitionBusy = false;
     }
     return;
   }
@@ -446,6 +466,16 @@ async function handleConnectToggle(explicitProfileId = null) {
     switchView("profiles");
     return;
   }
+
+  // Instant optimistic feedback so card & button highlight without lag while core starts
+  connectTransitionBusy = true;
+  if (state.settings) state.settings.selected_profile_id = pid;
+  if (state.telemetry) {
+    state.telemetry.phase = "connecting";
+    state.telemetry.profile_id = pid;
+  }
+  renderProfiles();
+  renderTelemetry();
 
   try {
     state.chartDl = Array(60).fill(0);
@@ -458,6 +488,8 @@ async function handleConnectToggle(explicitProfileId = null) {
     showToast("Tunnel connected");
   } catch (err) {
     const msg = String(err);
+    renderTelemetry();
+    renderProfiles();
     if (msg.includes("ADMIN_REQUIRED_FOR_TUN")) {
       showToast("Requesting system protection permission...", "ok");
       try {
@@ -468,6 +500,9 @@ async function handleConnectToggle(explicitProfileId = null) {
     } else {
       showToast(msg, "err");
     }
+  } finally {
+    connectTransitionBusy = false;
+    renderProfiles();
   }
 }
 
@@ -760,7 +795,19 @@ function getActiveServerContext() {
 
   $("profiles-list").addEventListener("click", (e) => {
     const btn = e.target.closest("button[data-act]");
-    if (!btn) return;
+    if (!btn) {
+      const card = e.target.closest(".profile-card[data-card-id]");
+      if (card) {
+        const cardId = card.dataset.cardId;
+        if (cardId && state.settings && state.settings.selected_profile_id !== cardId) {
+          state.settings.selected_profile_id = cardId;
+          renderProfiles();
+          renderTelemetry();
+          invoke("select_profile", { profileId: cardId }).catch(() => {});
+        }
+      }
+      return;
+    }
     const act = btn.dataset.act;
     const id = btn.dataset.id;
     if (act === "connect") {
