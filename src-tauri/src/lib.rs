@@ -445,7 +445,10 @@ async fn apply_remote_app_update_cmd(
     guard: State<'_, MutexHolder>,
     download_url: String,
 ) -> Result<(), String> {
-    let dest_dir = core.0.settings.read().await.local_installer_dir.clone();
+    let dest_dir = std::env::temp_dir()
+        .join("VortexVPN-Updates")
+        .to_string_lossy()
+        .to_string();
     let exe_path = updater::download_remote_installer(&app, &download_url, &dest_dir).await?;
     let _ = core.0.disconnect(None).await;
     if let Ok(mut g) = guard.0.lock() {

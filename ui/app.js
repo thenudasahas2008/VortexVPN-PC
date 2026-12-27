@@ -364,8 +364,6 @@ function renderSettings() {
   $("set-trim-ram").checked = s.trim_ram_on_minimize;
   $("set-priority-domains").value = (s.priority_vpn_domains || []).join("\n");
   $("set-bypass-domains").value = (s.direct_bypass_domains || []).join("\n");
-  $("set-installer-dir").value = s.local_installer_dir || "C:\\Users\\ZYROX\\Music\\VortexVPN Installer";
-  $("set-update-manifest").value = s.update_manifest_url || "";
 
   if (state.diagnostics) {
     $("diag-root").textContent = state.diagnostics.portable_root;
@@ -1006,8 +1004,6 @@ function getActiveServerContext() {
         .split(/[\r\n,]+/)
         .map((x) => x.trim())
         .filter(Boolean),
-      local_installer_dir: $("set-installer-dir").value.trim() || "C:\\Users\\ZYROX\\Music\\VortexVPN Installer",
-      update_manifest_url: $("set-update-manifest").value.trim(),
     };
     persistSettingsFromObject(next);
   };
@@ -1226,10 +1222,13 @@ function getActiveServerContext() {
   $("btn-apply-app-update").addEventListener("click", triggerInstallAppUpdate);
   $("btn-popup-install-update")?.addEventListener("click", triggerInstallAppUpdate);
 
-  // Silent background check 1.8s after startup — pops up modal automatically if newer release exists
+  // Silent background check 1.8s after startup + every 20 minutes — pops up modal automatically if newer release exists
   setTimeout(() => {
     runUpdateCheck({ silent: true, showPopupIfAvailable: true });
   }, 1800);
+  setInterval(() => {
+    runUpdateCheck({ silent: true, showPopupIfAvailable: true });
+  }, 20 * 60 * 1000);
 
   $("btn-update-core").addEventListener("click", async () => {
     if (!lastUpdateInfo?.latest_core_url) return;

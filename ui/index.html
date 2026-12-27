@@ -20,7 +20,7 @@
         </div>
         <div class="brand-text" data-tauri-drag-region>
           <span class="brand-name">VortexVPN</span>
-          <span class="brand-tag">v1.0.18</span>
+          <span class="brand-tag">v1.0.19</span>
         </div>
       </div>
 
@@ -619,20 +619,18 @@
             </fieldset>
 
             <fieldset class="card settings-card settings-full">
-              <legend>App &amp; Core Updates (Update Installed Copy)</legend>
+              <legend>App &amp; Core Updates (GitHub Cloud Auto-Updater)</legend>
               <div class="settings-split">
                 <div class="settings-col">
-                  <div class="field-group">
-                    <label for="set-installer-dir">Local Installer Update Folder</label>
-                    <input id="set-installer-dir" type="text" class="input-control mono" placeholder="C:\Users\ZYROX\Music\VortexVPN Installer" autocorrect="off" autocapitalize="none" spellcheck="false">
-                  </div>
-                  <div class="field-group">
-                    <label for="set-update-manifest">Remote Update Manifest JSON URL (Optional)</label>
-                    <input id="set-update-manifest" type="url" class="input-control" placeholder="https://example.com/vortexvpn-update.json" autocorrect="off" autocapitalize="none" spellcheck="false">
+                  <div class="site-check-result">
+                    <div>
+                      <strong>Automatic GitHub Release Sync</strong>
+                      <div style="color: var(--text-muted); font-size: 11.5px; margin-top: 3px;">Checks GitHub automatically on startup and in the background. When a new version is published, a one-click update prompt pops up and installs cleanly via temporary cache.</div>
+                    </div>
                   </div>
                 </div>
                 <div class="settings-col">
-                  <div id="update-status-box" class="site-check-result">App v1.0.18 • Auto-checks GitHub Releases &amp; local installer folder.</div>
+                  <div id="update-status-box" class="site-check-result">App v1.0.19 • Ready to check GitHub Releases.</div>
                   <div id="upd-settings-progress" class="upd-progress-card" hidden>
                     <div class="upd-progress-head">
                       <span class="upd-progress-stage"><span class="upd-spinner" aria-hidden="true"></span><span id="upd-set-label">Preparing update...</span></span>
