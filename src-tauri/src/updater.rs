@@ -124,33 +124,11 @@ pub async fn check_updates(
     if m_url.starts_with("http://") || m_url.starts_with("https://") {
         if let Ok(resp) = client.get(m_url).send().await {
             if let Ok(v) = resp.json::<Value>().await {
-                let asset_dl = v["assets"]
-                    .as_array()
-                    .and_then(|arr| {
-                        arr.iter().find_map(|a| {
-                            let n = a["name"].as_str()?;
-                            if n.starts_with("VortexVPN-Setup-") && n.ends_with(".exe") {
-                                a["browser_download_url"].as_str().map(|s| s.to_string())
-                            } else {
-                                None
-                            }
-                        })
-                    });
-                if let (Some(ver), Some(dl)) = (
-                    v["version"].as_str().or_else(|| v["tag_name"].as_str()),
-                    v["url"]
-                        .as_str()
-                        .or_else(|| v["download_url"].as_str())
-                        .or(asset_dl.as_deref()),
-                ) {
-                    remote_app_available = is_newer_version(ver, &app_version);
-                    remote_app_version = Some(ver.trim_start_matches(['v', 'V']).to_string());
-                    remote_app_url = Some(dl.to_string());
-                    release_notes = v["body"]
-                        .as_str()
-                        .or_else(|| v["notes"].as_str())
-                        .map(|s| s.trim().to_string())
-                        .filter(|s| !s.is_empty());
+                if let Some((ver, dl, notes)) = extract_remote_release_info(&v) {
+                    remote_app_available = is_newer_version(&ver, &app_version);
+                    remote_app_version = Some(ver);
+                    remote_app_url = Some(dl);
+                    release_notes = notes;
                 }
             }
         }
@@ -206,6 +184,42 @@ pub async fn check_updates(
         latest_core_url,
         core_update_available,
     }
+}
+
+fn extract_remote_release_info(v: &Value) -> Option<(String, String, Option<String>)> {
+    let ver = v["version"]
+        .as_str()
+        .or_else(|| v["tag_name"].as_str())?
+        .trim()
+        .trim_start_matches(['v', 'V'])
+        .to_string();
+    let asset_dl = v["assets"].as_array().and_then(|arr| {
+        arr.iter().find_map(|a| {
+            let n = a["name"].as_str()?;
+            if n.starts_with("VortexVPN-Setup-") && n.ends_with(".exe") {
+                a["browser_download_url"].as_str().map(|s| s.to_string())
+            } else {
+                None
+            }
+        })
+    });
+    // GitHub API JSON returns an API metadata URL under `v["url"]`; always prefer explicit asset/download URLs first.
+    let dl = v["download_url"]
+        .as_str()
+        .map(|s| s.to_string())
+        .or(asset_dl)
+        .or_else(|| {
+            v["url"]
+                .as_str()
+                .filter(|u| !u.contains("api.github.com/repos/"))
+                .map(|s| s.to_string())
+        })?;
+    let notes = v["body"]
+        .as_str()
+        .or_else(|| v["notes"].as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    Some((ver, dl, notes))
 }
 
 pub async fn download_remote_installer(url: &str, dest_dir: &str) -> Result<String, String> {
@@ -331,5 +345,25 @@ mod tests {
         assert!(is_newer_version("v1.15.0", "sing-box version 1.14.11"));
         assert!(!is_newer_version("1.0.1", "1.0.1"));
         assert!(!is_newer_version("1.14.10", "1.14.11"));
+    }
+
+    #[test]
+    fn prefers_github_release_exe_asset_over_api_url() {
+        let gh_payload = serde_json::json!({
+            "url": "https://api.github.com/repos/thenudasahas2008/VortexVPN-PC/releases/951063405",
+            "tag_name": "v1.0.13",
+            "body": "Release notes",
+            "assets": [{
+                "name": "VortexVPN-Setup-1.0.13.exe",
+                "browser_download_url": "https://github.com/thenudasahas2008/VortexVPN-PC/releases/download/v1.0.13/VortexVPN-Setup-1.0.13.exe"
+            }]
+        });
+        let (ver, dl, notes) = extract_remote_release_info(&gh_payload).unwrap();
+        assert_eq!(ver, "1.0.13");
+        assert_eq!(
+            dl,
+            "https://github.com/thenudasahas2008/VortexVPN-PC/releases/download/v1.0.13/VortexVPN-Setup-1.0.13.exe"
+        );
+        assert_eq!(notes.as_deref(), Some("Release notes"));
     }
 }

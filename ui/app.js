@@ -975,6 +975,16 @@ async function init() {
     }
   }
 
+  function isVersionAtLeast(cand, target) {
+    const parse = (v) => String(v || "0.0.0").replace(/^v/i, "").split("-")[0].split(".").map((n) => parseInt(n, 10) || 0);
+    const a = parse(cand);
+    const b = parse(target);
+    for (let i = 0; i < 3; i++) {
+      if ((a[i] || 0) !== (b[i] || 0)) return (a[i] || 0) > (b[i] || 0);
+    }
+    return true;
+  }
+
   async function triggerInstallAppUpdate() {
     if (!lastUpdateInfo) return;
     const popBtn = $("btn-popup-install-update");
@@ -982,7 +992,16 @@ async function init() {
     if (popBtn) { popBtn.disabled = true; popBtn.textContent = "Downloading & Installing..."; }
     if (appBtn) { appBtn.disabled = true; appBtn.textContent = "Installing Update..."; }
     try {
-      if (lastUpdateInfo.remote_app_available && lastUpdateInfo.remote_app_url) {
+      const hasMatchingLocal =
+        lastUpdateInfo.local_update_available &&
+        lastUpdateInfo.local_installer_path &&
+        (!lastUpdateInfo.remote_app_available ||
+          isVersionAtLeast(lastUpdateInfo.local_installer_version, lastUpdateInfo.remote_app_version));
+
+      if (hasMatchingLocal) {
+        showToast("Launching local installer update & relaunching...");
+        await invoke("apply_local_app_update_cmd", { installerPath: lastUpdateInfo.local_installer_path });
+      } else if (lastUpdateInfo.remote_app_available && lastUpdateInfo.remote_app_url) {
         showToast("Downloading update from GitHub & installing...");
         await invoke("apply_remote_app_update_cmd", { downloadUrl: lastUpdateInfo.remote_app_url });
       } else if (lastUpdateInfo.local_installer_path) {

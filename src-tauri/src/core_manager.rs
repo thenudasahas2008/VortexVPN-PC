@@ -797,9 +797,14 @@ impl CoreState {
             }
         }
 
-        // Check core log for clear handshake/TLS diagnostics when delay probe fails
+        // Check core log for genuine handshake/TLS failures when delay probe fails,
+        // ignoring normal per-stream remote resets (wsarecv / closed network connection).
         let tail = read_core_log_tail(20);
-        if let Some(err_line) = tail.lines().rev().find(|l| l.contains("ERROR")) {
+        if let Some(err_line) = tail.lines().rev().find(|l| {
+            l.contains("ERROR")
+                && !l.contains("wsarecv:")
+                && !l.contains("use of closed network connection")
+        }) {
             let summary = if err_line.contains("x509:") {
                 "TLS certificate mismatch with SNI — check Allow Insecure / Auto-SNI setting"
             } else if err_line.contains("connection refused") {
