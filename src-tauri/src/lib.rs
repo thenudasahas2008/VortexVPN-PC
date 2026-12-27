@@ -536,6 +536,21 @@ async fn hide_to_tray(app: AppHandle, core: State<'_, SharedCore>) -> Result<(),
 }
 
 #[tauri::command]
+fn toggle_maximize_window(app: AppHandle) -> Result<bool, String> {
+    let win = app
+        .get_webview_window("main")
+        .ok_or_else(|| "Main window not found".to_string())?;
+    let currently_max = win.is_maximized().map_err(|e| format!("Window state error: {e}"))?;
+    if currently_max {
+        win.unmaximize().map_err(|e| format!("Unmaximize failed: {e}"))?;
+        Ok(false)
+    } else {
+        win.maximize().map_err(|e| format!("Maximize failed: {e}"))?;
+        Ok(true)
+    }
+}
+
+#[tauri::command]
 async fn quit_app(app: AppHandle, core: State<'_, SharedCore>) -> Result<(), String> {
     let _ = core.0.disconnect(None).await;
     app.exit(0);
@@ -599,6 +614,7 @@ pub fn run() {
             get_logs,
             emergency_reset_network,
             hide_to_tray,
+            toggle_maximize_window,
             quit_app,
         ])
         .setup(move |app| {
@@ -607,6 +623,8 @@ pub fn run() {
                 .title("VortexVPN")
                 .inner_size(1100.0, 740.0)
                 .min_inner_size(940.0, 640.0)
+                .maximizable(true)
+                .resizable(true)
                 .center()
                 .decorations(false)
                 .data_directory(paths.webview_dir.clone())

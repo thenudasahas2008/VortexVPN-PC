@@ -659,14 +659,22 @@ async function init() {
     await invoke("hide_to_tray");
   });
   $("btn-minimize").addEventListener("click", () => appWindow.minimize());
-  const syncMaximizeIcon = async () => {
-    const isMax = await appWindow.isMaximized().catch(() => false);
-    if ($("icon-max")) $("icon-max").hidden = isMax;
+  const applyMaxIcon = (isMax) => {
+    if ($("icon-max")) $("icon-max").hidden = !!isMax;
     if ($("icon-restore")) $("icon-restore").hidden = !isMax;
   };
+  const syncMaximizeIcon = async () => {
+    const isMax = await appWindow.isMaximized().catch(() => false);
+    applyMaxIcon(isMax);
+  };
   $("btn-maximize")?.addEventListener("click", async () => {
-    await appWindow.toggleMaximize();
-    await syncMaximizeIcon();
+    try {
+      const nextMax = await invoke("toggle_maximize_window");
+      applyMaxIcon(nextMax);
+    } catch (_) {
+      await appWindow.toggleMaximize().catch(() => {});
+      await syncMaximizeIcon();
+    }
   });
   appWindow.onResized(syncMaximizeIcon);
   syncMaximizeIcon();
