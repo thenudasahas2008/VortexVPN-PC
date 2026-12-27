@@ -48,6 +48,7 @@ pub async fn run_speed_test(
     is_connected: bool,
     mixed_port: u16,
     profile_name: String,
+    cancel: Arc<AtomicBool>,
 ) -> Result<SpeedTestResult, String> {
     let proxy_port = if is_connected && routing_mode == RoutingMode::SystemProxy {
         Some(mixed_port)
@@ -79,6 +80,9 @@ pub async fn run_speed_test(
     let mut ping_url_idx = 0usize;
     let mut rtts = Vec::new();
     for i in 0..8 {
+        if cancel.load(Ordering::Relaxed) {
+            return Err("SPEEDTEST_CANCELLED".into());
+        }
         let t0 = Instant::now();
         let target_url = ping_urls[ping_url_idx];
         match ping_client.get(target_url).send().await {
@@ -138,10 +142,12 @@ pub async fn run_speed_test(
         let c = build_stream_client(proxy_port, true)?;
         let counter = Arc::clone(&dl_bytes);
         let stop = Arc::clone(&dl_stop);
+        let user_cancel = Arc::clone(&cancel);
         let mirrors = Arc::clone(&dl_mirrors);
         dl_tasks.push(tokio::spawn(async move {
             let mut mirror_idx = 0usize;
             while !stop.load(Ordering::Relaxed)
+                && !user_cancel.load(Ordering::Relaxed)
                 && dl_start.elapsed() < dl_duration
                 && mirror_idx < mirrors.len()
             {
@@ -156,7 +162,10 @@ pub async fn run_speed_test(
                 let mut stream = resp.bytes_stream();
                 while let Some(Ok(chunk)) = stream.next().await {
                     counter.fetch_add(chunk.len() as u64, Ordering::Relaxed);
-                    if stop.load(Ordering::Relaxed) || dl_start.elapsed() >= dl_duration {
+                    if stop.load(Ordering::Relaxed)
+                        || user_cancel.load(Ordering::Relaxed)
+                        || dl_start.elapsed() >= dl_duration
+                    {
                         break;
                     }
                 }
@@ -169,6 +178,10 @@ pub async fn run_speed_test(
     let mut dl_last_live = 0.0f64;
 
     while dl_start.elapsed() < dl_duration {
+        if cancel.load(Ordering::Relaxed) {
+            dl_stop.store(true, Ordering::Relaxed);
+            break;
+        }
         tokio::time::sleep(Duration::from_millis(100)).await;
         let now = Instant::now();
         let elapsed = now.duration_since(dl_start);
@@ -202,6 +215,9 @@ pub async fn run_speed_test(
     for t in dl_tasks {
         let _ = t.await;
     }
+    if cancel.load(Ordering::Relaxed) {
+        return Err("SPEEDTEST_CANCELLED".into());
+    }
 
     let dl_end = Instant::now();
     let dl_total_final = dl_bytes.load(Ordering::Relaxed);
@@ -234,11 +250,13 @@ pub async fn run_speed_test(
         let c = build_stream_client(proxy_port, true)?;
         let counter = Arc::clone(&ul_bytes);
         let stop = Arc::clone(&ul_stop);
+        let user_cancel = Arc::clone(&cancel);
         let chunk = Arc::clone(&chunk_data);
         let mirrors = Arc::clone(&ul_mirrors);
         ul_tasks.push(tokio::spawn(async move {
             let mut mirror_idx = 0usize;
             while !stop.load(Ordering::Relaxed)
+                && !user_cancel.load(Ordering::Relaxed)
                 && ul_start.elapsed() < ul_duration
                 && mirror_idx < mirrors.len()
             {
@@ -247,15 +265,18 @@ pub async fn run_speed_test(
                 let cnt = Arc::clone(&counter);
                 let w_cnt = Arc::clone(&wave_bytes);
                 let stp = Arc::clone(&stop);
+                let uc = Arc::clone(&user_cancel);
                 let ch = Arc::clone(&chunk);
                 let body_stream = stream::unfold(0usize, move |sent_chunks| {
                     let cnt_i = Arc::clone(&cnt);
                     let w_cnt_i = Arc::clone(&w_cnt);
                     let stp_i = Arc::clone(&stp);
+                    let uc_i = Arc::clone(&uc);
                     let ch_i = Arc::clone(&ch);
                     async move {
                         if sent_chunks >= max_chunks
                             || stp_i.load(Ordering::Relaxed)
+                            || uc_i.load(Ordering::Relaxed)
                             || ul_start.elapsed() >= ul_duration
                         {
                             return None;
@@ -291,6 +312,10 @@ pub async fn run_speed_test(
     let mut ul_last_live = 0.0f64;
 
     while ul_start.elapsed() < ul_duration {
+        if cancel.load(Ordering::Relaxed) {
+            ul_stop.store(true, Ordering::Relaxed);
+            break;
+        }
         tokio::time::sleep(Duration::from_millis(100)).await;
         let now = Instant::now();
         let elapsed = now.duration_since(ul_start);
@@ -323,6 +348,9 @@ pub async fn run_speed_test(
     ul_stop.store(true, Ordering::Relaxed);
     for t in ul_tasks {
         let _ = t.await;
+    }
+    if cancel.load(Ordering::Relaxed) {
+        return Err("SPEEDTEST_CANCELLED".into());
     }
 
     let ul_end = Instant::now();
@@ -399,13 +427,38 @@ async fn fetch_geoip(client: &reqwest::Client) -> (String, String, String) {
         if let Ok(v) = resp.json::<Value>().await {
             if v["success"].as_bool() == Some(true) {
                 let ip = v["ip"].as_str().unwrap_or("Unknown").to_string();
-                let country = v["country"].as_str().unwrap_or("Unknown").to_string();
+                let city = v["city"].as_str().unwrap_or("").trim();
+                let country = v["country"].as_str().unwrap_or("Unknown").trim();
+                let loc = if !city.is_empty() && !city.eq_ignore_ascii_case(country) {
+                    format!("{city}, {country}")
+                } else {
+                    country.to_string()
+                };
                 let isp = v["connection"]["isp"]
                     .as_str()
                     .or_else(|| v["connection"]["org"].as_str())
                     .unwrap_or("Unknown")
                     .to_string();
-                return (ip, country, isp);
+                return (ip, loc, isp);
+            }
+        }
+    }
+    if let Ok(resp) = client.get("https://ipapi.co/json/").send().await {
+        if let Ok(v) = resp.json::<Value>().await {
+            if let Some(ip) = v["ip"].as_str() {
+                let city = v["city"].as_str().unwrap_or("").trim();
+                let country = v["country_name"]
+                    .as_str()
+                    .or_else(|| v["country"].as_str())
+                    .unwrap_or("Unknown")
+                    .trim();
+                let loc = if !city.is_empty() && !city.eq_ignore_ascii_case(country) {
+                    format!("{city}, {country}")
+                } else {
+                    country.to_string()
+                };
+                let isp = v["org"].as_str().unwrap_or("Unknown").to_string();
+                return (ip.to_string(), loc, isp);
             }
         }
     }

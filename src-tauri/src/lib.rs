@@ -15,6 +15,7 @@ use crate::models::{
 use crate::storage::PortablePaths;
 use serde::Serialize;
 use std::os::windows::process::CommandExt;
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
@@ -349,7 +350,16 @@ async fn run_speed_test_cmd(
         )
     };
 
-    let result = speedtest::run_speed_test(app.clone(), mode, is_connected, mixed_port, prof_name).await?;
+    core.0.speedtest_cancel.store(false, Ordering::Relaxed);
+    let result = speedtest::run_speed_test(
+        app.clone(),
+        mode,
+        is_connected,
+        mixed_port,
+        prof_name,
+        Arc::clone(&core.0.speedtest_cancel),
+    )
+    .await?;
     let mut history = storage::load_speedtests();
     history.insert(0, result);
     if history.len() > 25 {
@@ -366,6 +376,12 @@ async fn run_speed_test_cmd(
         )
         .await;
     Ok(history)
+}
+
+#[tauri::command]
+async fn cancel_speed_test_cmd(core: State<'_, SharedCore>) -> Result<(), String> {
+    core.0.speedtest_cancel.store(true, Ordering::Relaxed);
+    Ok(())
 }
 
 #[tauri::command]
@@ -557,6 +573,7 @@ pub fn run() {
             relaunch_as_admin,
             ping_all_profiles,
             run_speed_test_cmd,
+            cancel_speed_test_cmd,
             check_site_access_cmd,
             read_clipboard_cmd,
             write_clipboard_cmd,
@@ -696,11 +713,24 @@ pub fn run() {
                 });
             }
 
+            // Trim startup memory pages cleanly once WebView settles
+            tauri::async_runtime::spawn(async {
+                tokio::time::sleep(std::time::Duration::from_millis(1600)).await;
+                windows_net::trim_process_memory();
+            });
+
             Ok(())
         })
         .on_window_event(move |window, event| {
             let core = Arc::clone(&core_for_close);
             match event {
+                WindowEvent::Focused(false) => {
+                    if tauri::async_runtime::block_on(async {
+                        core.settings.read().await.trim_ram_on_minimize
+                    }) {
+                        windows_net::trim_process_memory();
+                    }
+                }
                 WindowEvent::CloseRequested { api, .. } => {
                     let should_hide = tauri::async_runtime::block_on(async {
                         let s = core.settings.read().await;

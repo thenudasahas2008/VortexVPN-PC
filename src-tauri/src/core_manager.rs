@@ -12,6 +12,7 @@ use std::fs;
 use std::net::Ipv4Addr;
 use std::os::windows::process::CommandExt;
 use std::process::Stdio;
+use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter};
@@ -44,6 +45,7 @@ pub struct CoreState {
     session_base_up: Mutex<u64>,
     cur_core_down: Mutex<u64>,
     cur_core_up: Mutex<u64>,
+    pub speedtest_cancel: Arc<AtomicBool>,
 }
 
 impl CoreState {
@@ -58,6 +60,7 @@ impl CoreState {
         };
         let http_client = reqwest::Client::builder()
             .no_proxy()
+            .pool_max_idle_per_host(2)
             .timeout(Duration::from_secs(4))
             .build()
             .unwrap_or_default();
@@ -84,6 +87,7 @@ impl CoreState {
             session_base_up: Mutex::new(0),
             cur_core_down: Mutex::new(0),
             cur_core_up: Mutex::new(0),
+            speedtest_cancel: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -96,8 +100,8 @@ impl CoreState {
         {
             let mut logs = self.logs.write().await;
             logs.push(line.clone());
-            if logs.len() > 400 {
-                let excess = logs.len() - 400;
+            if logs.len() > 250 {
+                let excess = logs.len() - 250;
                 logs.drain(0..excess);
             }
         }
@@ -548,6 +552,7 @@ impl CoreState {
         });
 
         let mut tick: u64 = 0;
+        let mut stale_health_streak: u32 = 0;
         loop {
             tokio::time::sleep(Duration::from_secs(1)).await;
 
@@ -569,6 +574,7 @@ impl CoreState {
             };
 
             if let Some(status_txt) = crash_status {
+                stale_health_streak = 0;
                 let settings = self.settings.read().await.clone();
                 if !settings.auto_reconnect {
                     self.push_log(Some(&app), format!("Core stopped ({status_txt}); auto-reconnect is disabled"))
@@ -607,18 +613,52 @@ impl CoreState {
                     if let Err(e) = self.spawn_tunnel(&app, &profile, &settings).await {
                         self.push_log(Some(&app), format!("Reconnect attempt failed: {e}"))
                             .await;
+                    } else {
+                        windows_net::flush_dns();
                     }
                 }
                 continue;
             }
 
             // Poll active connections every 1s (also drives fallback speed calculation);
-            // every 5s measure proxy delay & verify TUN interface
+            // every 5s measure proxy delay & recover from silent/zombie tunnel stalls automatically
             tick += 1;
             let clash_port = *self.active_clash_port.read().await;
             self.poll_connections(clash_port).await;
             if tick % 5 == 0 {
-                self.poll_proxy_delay(clash_port).await;
+                let healthy = self.poll_proxy_delay(clash_port).await;
+                if healthy {
+                    stale_health_streak = 0;
+                } else {
+                    stale_health_streak += 1;
+                    let settings = self.settings.read().await.clone();
+                    if stale_health_streak >= 2 && settings.auto_reconnect {
+                        stale_health_streak = 0;
+                        {
+                            let mut t = self.telemetry.write().await;
+                            t.phase = ConnectionPhase::Reconnecting;
+                            t.up_bps = 0;
+                            t.down_bps = 0;
+                            t.reconnect_count += 1;
+                        }
+                        self.emit_telemetry(&app).await;
+                        self.push_log(
+                            Some(&app),
+                            "Tunnel unresponsive (silent stall detected) — recycling core cleanly...",
+                        )
+                        .await;
+                        self.stop_process_only().await;
+                        if let Some(profile) = self.active_profile.read().await.clone() {
+                            if let Err(e) = self.spawn_tunnel(&app, &profile, &settings).await {
+                                self.push_log(Some(&app), format!("Auto-recovery failed: {e}"))
+                                    .await;
+                            } else {
+                                windows_net::flush_dns();
+                            }
+                        }
+                        continue;
+                    }
+                }
                 let mode = self.settings.read().await.routing_mode;
                 if mode == RoutingMode::Tun {
                     let up = tokio::task::spawn_blocking(windows_net::is_tun_interface_up)
@@ -775,24 +815,30 @@ impl CoreState {
         *self.active_conns.write().await = list;
     }
 
-    async fn poll_proxy_delay(&self, clash_port: u16) {
-        let url = format!(
-            "http://127.0.0.1:{clash_port}/proxies/proxy/delay?timeout=3500&url=https://www.gstatic.com/generate_204"
-        );
-        let resp = self
-            .http_client
-            .get(&url)
-            .header("Authorization", format!("Bearer {}", self.clash_secret))
-            .send()
-            .await;
+    async fn poll_proxy_delay(&self, clash_port: u16) -> bool {
+        let probe_urls = [
+            "https://www.gstatic.com/generate_204",
+            "https://cp.cloudflare.com/generate_204",
+        ];
+        for probe in probe_urls {
+            let url = format!(
+                "http://127.0.0.1:{clash_port}/proxies/proxy/delay?timeout=3000&url={probe}"
+            );
+            let resp = self
+                .http_client
+                .get(&url)
+                .header("Authorization", format!("Bearer {}", self.clash_secret))
+                .send()
+                .await;
 
-        if let Ok(r) = resp {
-            if let Ok(v) = r.json::<Value>().await {
-                if let Some(delay) = v["delay"].as_u64() {
-                    let mut t = self.telemetry.write().await;
-                    t.ping_ms = Some(delay as u32);
-                    t.tunnel_warning = None;
-                    return;
+            if let Ok(r) = resp {
+                if let Ok(v) = r.json::<Value>().await {
+                    if let Some(delay) = v["delay"].as_u64() {
+                        let mut t = self.telemetry.write().await;
+                        t.ping_ms = Some(delay as u32);
+                        t.tunnel_warning = None;
+                        return true;
+                    }
                 }
             }
         }
@@ -816,6 +862,7 @@ impl CoreState {
             };
             self.telemetry.write().await.tunnel_warning = Some(summary.to_string());
         }
+        false
     }
 
     pub async fn reload_if_connected(self: &Arc<Self>, app: &AppHandle) -> Result<bool, String> {

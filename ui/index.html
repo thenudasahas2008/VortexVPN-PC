@@ -20,7 +20,7 @@
         </div>
         <div class="brand-text" data-tauri-drag-region>
           <span class="brand-name">VortexVPN</span>
-          <span class="brand-tag">v1.0.15</span>
+          <span class="brand-tag">v1.0.16</span>
         </div>
       </div>
 
@@ -29,20 +29,25 @@
           <span class="chip-dot" aria-hidden="true"></span>
           <span id="admin-pill-text">Shield Ready</span>
         </button>
-        <div class="status-chip chip-neutral" title="App working set RAM usage">
-          <span>RAM</span>
-          <strong id="ram-usage-text">-- MB</strong>
+        <div id="bg-guard-chip" class="status-chip chip-bg" title="Stays connected silently in System Tray">
+          <span class="chip-dot" aria-hidden="true"></span>
+          <span id="bg-guard-text">Background: Tray Ready</span>
         </div>
       </div>
 
       <div class="window-controls">
-        <button id="btn-tray" type="button" class="win-btn" aria-label="Minimize to system tray" title="Hide to Tray">
-          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 12.5h10M8 3v6.5m0 0L5.2 6.8M8 9.5l2.8-2.7" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>
+        <button id="btn-tray" type="button" class="win-btn win-btn-tray" aria-label="Run in Background Tray" title="Send to System Tray (Keep Running in Background)">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 11.5v1.5a1 1 0 0 0 1 1h9a1 1 0 0 0 1-1v-1.5M8 2.5v7m0 0L5.3 6.8M8 9.5l2.7-2.7" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>
+          <span>Tray</span>
         </button>
-        <button id="btn-minimize" type="button" class="win-btn" aria-label="Minimize window" title="Minimize">
+        <button id="btn-minimize" type="button" class="win-btn" aria-label="Minimize window" title="Minimize to Taskbar">
           <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.5h9" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
         </button>
-        <button id="btn-close" type="button" class="win-btn win-btn-close" aria-label="Close to tray" title="Close (Minimize to Tray)">
+        <button id="btn-maximize" type="button" class="win-btn" aria-label="Maximize or Restore window" title="Maximize / Restore">
+          <svg id="icon-max" viewBox="0 0 16 16" aria-hidden="true"><rect x="3.5" y="3.5" width="9" height="9" rx="1.2" stroke="currentColor" stroke-width="1.45" fill="none"/></svg>
+          <svg id="icon-restore" viewBox="0 0 16 16" aria-hidden="true" hidden><path d="M5.5 5V3.8a.8.8 0 0 1 .8-.8h6a.8.8 0 0 1 .8.8v6a.8.8 0 0 1-.8.8H11M3.8 5.5h6a.8.8 0 0 1 .8.8v6a.8.8 0 0 1-.8.8h-6a.8.8 0 0 1-.8-.8v-6a.8.8 0 0 1 .8-.8z" stroke="currentColor" stroke-width="1.35" fill="none"/></svg>
+        </button>
+        <button id="btn-close" type="button" class="win-btn win-btn-close" aria-label="Close window" title="Close">
           <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8m0-8l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
         </button>
       </div>
@@ -96,6 +101,10 @@
             <div class="mini-row">
               <span>Leak Guard</span>
               <strong id="sidebar-ks">Always On</strong>
+            </div>
+            <div class="mini-row">
+              <span>Background</span>
+              <strong id="sidebar-bg">Tray ON</strong>
             </div>
             <div class="mini-row">
               <span>Engine</span>
@@ -331,7 +340,10 @@
               <h1 id="speedtest-title">Speed Test</h1>
               <p class="view-desc">Multi-stream Ping, Jitter, Download &amp; Upload speed meter.</p>
             </div>
-            <button id="btn-run-speedtest" type="button" class="btn-primary">GO • Start Test</button>
+            <div class="action-bar">
+              <button id="btn-reset-speedtest" type="button" class="btn-secondary">Reset Meter</button>
+              <button id="btn-run-speedtest" type="button" class="btn-primary">GO • Start Test</button>
+            </div>
           </div>
 
           <div class="speedtest-stage">
@@ -391,8 +403,8 @@
                 <strong id="st-upload" class="ul-color">-- Mbps</strong>
               </div>
               <div class="st-box card st-wide">
-                <span>Server / Network Path</span>
-                <strong id="st-exit-info">Press GO to measure speed, ping &amp; ISP / exit IP</strong>
+                <span>Active Server &amp; Location</span>
+                <strong id="st-exit-info">Press GO to measure speed, ping, server &amp; location</strong>
               </div>
             </div>
           </div>
@@ -434,7 +446,7 @@
             <div class="site-check-left">
               <label for="site-check-input">Test Website Reachability &amp; Speed</label>
               <div class="inline-select-row">
-                <input id="site-check-input" type="text" class="input-control" value="online-fix.me" placeholder="e.g. online-fix.me" autocorrect="off" autocapitalize="none" spellcheck="false">
+                <input id="site-check-input" type="text" class="input-control" value="" placeholder="e.g. online-fix.me" autocorrect="off" autocapitalize="none" spellcheck="false">
                 <button id="btn-check-site" type="button" class="btn-primary">Test Site</button>
               </div>
             </div>
@@ -620,7 +632,7 @@
                   </div>
                 </div>
                 <div class="settings-col">
-                  <div id="update-status-box" class="site-check-result">App v1.0.15 • Auto-checks GitHub Releases &amp; local installer folder.</div>
+                  <div id="update-status-box" class="site-check-result">App v1.0.16 • Auto-checks GitHub Releases &amp; local installer folder.</div>
                   <div id="upd-settings-progress" class="upd-progress-card" hidden>
                     <div class="upd-progress-head">
                       <span class="upd-progress-stage"><span class="upd-spinner" aria-hidden="true"></span><span id="upd-set-label">Preparing update...</span></span>
@@ -637,6 +649,33 @@
                     <button id="btn-update-core" type="button" class="btn-secondary" hidden>Update sing-box Core</button>
                   </div>
                 </div>
+              </div>
+            </fieldset>
+
+            <fieldset class="card settings-card settings-full">
+              <legend>Appearance &amp; Visual Themes</legend>
+              <p class="view-desc" style="margin: 0 0 6px;">Choose your favorite dark cyber color theme (previewed immediately &amp; saved automatically).</p>
+              <div id="theme-picker-grid" class="theme-grid">
+                <button type="button" class="theme-card" data-theme-id="ocean_cyber">
+                  <span class="theme-swatches"><i style="background:#22d3ee"></i><i style="background:#10b981"></i><i style="background:#0f1623"></i></span>
+                  <strong>Ocean Cyber</strong>
+                </button>
+                <button type="button" class="theme-card" data-theme-id="midnight_purple">
+                  <span class="theme-swatches"><i style="background:#a78bfa"></i><i style="background:#f472b6"></i><i style="background:#130e24"></i></span>
+                  <strong>Midnight Purple</strong>
+                </button>
+                <button type="button" class="theme-card" data-theme-id="emerald_matrix">
+                  <span class="theme-swatches"><i style="background:#10b981"></i><i style="background:#34d399"></i><i style="background:#081611"></i></span>
+                  <strong>Emerald Matrix</strong>
+                </button>
+                <button type="button" class="theme-card" data-theme-id="crimson_stealth">
+                  <span class="theme-swatches"><i style="background:#fb7185"></i><i style="background:#f59e0b"></i><i style="background:#190c10"></i></span>
+                  <strong>Crimson Stealth</strong>
+                </button>
+                <button type="button" class="theme-card" data-theme-id="arctic_slate">
+                  <span class="theme-swatches"><i style="background:#38bdf8"></i><i style="background:#818cf8"></i><i style="background:#0c1424"></i></span>
+                  <strong>Arctic Slate</strong>
+                </button>
               </div>
             </fieldset>
 

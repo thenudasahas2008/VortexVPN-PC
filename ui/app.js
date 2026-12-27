@@ -73,6 +73,28 @@ function escapeHtml(str) {
     .replace(/"/g, "&quot;");
 }
 
+function applyTheme(themeId) {
+  const valid = ["ocean_cyber", "midnight_purple", "emerald_matrix", "crimson_stealth", "arctic_slate"];
+  const chosen = valid.includes(themeId) ? themeId : "ocean_cyber";
+  document.documentElement.setAttribute("data-theme", chosen);
+  document.querySelectorAll("#theme-picker-grid .theme-card").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.themeId === chosen);
+  });
+}
+
+function getActiveServerContext() {
+  const t = state.telemetry;
+  const isConn = t?.phase === "connected";
+  const prof = state.profiles.find((p) => p.id === (t?.profile_id || state.settings?.selected_profile_id));
+  if (isConn && prof) {
+    return `Server: ${prof.name} (${prof.server}:${prof.port})`;
+  }
+  if (prof) {
+    return `Selected: ${prof.name} (${prof.server}:${prof.port}) • Disconnected`;
+  }
+  return "Direct ISP (No VPN Connected)";
+}
+
 // Navigation
 function switchView(viewName) {
   document.querySelectorAll(".nav-item").forEach((btn) => {
@@ -88,6 +110,8 @@ function switchView(viewName) {
   });
   if (viewName === "monitor") {
     refreshMonitor();
+  } else if (viewName === "speedtest" && $("st-stage-label")?.textContent === "READY") {
+    $("st-exit-info").textContent = getActiveServerContext();
   }
 }
 
@@ -164,7 +188,13 @@ function renderTelemetry() {
     adminPill.className = "status-chip chip-warn";
     $("admin-pill-text").textContent = "Standard Mode";
   }
-  $("ram-usage-text").textContent = `${(t.process_ram_mb || 0).toFixed(1)} MB`;
+  const minToTray = state.settings?.minimize_to_tray !== false;
+  if ($("bg-guard-text")) {
+    $("bg-guard-text").textContent = minToTray ? "Background: Tray Guard" : "Background: Window Only";
+  }
+  if ($("sidebar-bg")) {
+    $("sidebar-bg").textContent = minToTray ? "Tray ON" : "Standard";
+  }
 
   const btnPower = $("btn-power");
   const powerLabel = $("power-label");
@@ -313,6 +343,7 @@ function renderProfiles() {
 function renderSettings() {
   const s = state.settings;
   if (!s) return;
+  applyTheme(s.ui_theme || "ocean_cyber");
   $("set-routing-mode").value = s.routing_mode;
   $("set-tun-stack").value = s.tun_stack;
   $("set-mtu").value = String(s.mtu);
@@ -513,14 +544,49 @@ function setupModalCloseHandlers() {
 async function init() {
   setupModalCloseHandlers();
 
-  // Navigation buttons
+  function applyTheme(themeId) {
+  const valid = ["ocean_cyber", "midnight_purple", "emerald_matrix", "crimson_stealth", "arctic_slate"];
+  const chosen = valid.includes(themeId) ? themeId : "ocean_cyber";
+  document.documentElement.setAttribute("data-theme", chosen);
+  document.querySelectorAll("#theme-picker-grid .theme-card").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.themeId === chosen);
+  });
+}
+
+function getActiveServerContext() {
+  const t = state.telemetry;
+  const isConn = t?.phase === "connected";
+  const prof = state.profiles.find((p) => p.id === (t?.profile_id || state.settings?.selected_profile_id));
+  if (isConn && prof) {
+    return `Server: ${prof.name} (${prof.server}:${prof.port})`;
+  }
+  if (prof) {
+    return `Selected: ${prof.name} (${prof.server}:${prof.port}) • Disconnected`;
+  }
+  return "Direct ISP (No VPN Connected)";
+}
+
+// Navigation buttons
   document.querySelectorAll(".nav-item").forEach((btn) => {
     btn.addEventListener("click", () => switchView(btn.dataset.view));
   });
 
   // Titlebar controls
-  $("btn-tray").addEventListener("click", () => invoke("hide_to_tray"));
+  $("btn-tray").addEventListener("click", async () => {
+    await invoke("hide_to_tray");
+  });
   $("btn-minimize").addEventListener("click", () => appWindow.minimize());
+  const syncMaximizeIcon = async () => {
+    const isMax = await appWindow.isMaximized().catch(() => false);
+    if ($("icon-max")) $("icon-max").hidden = isMax;
+    if ($("icon-restore")) $("icon-restore").hidden = !isMax;
+  };
+  $("btn-maximize")?.addEventListener("click", async () => {
+    await appWindow.toggleMaximize();
+    await syncMaximizeIcon();
+  });
+  appWindow.onResized(syncMaximizeIcon);
+  syncMaximizeIcon();
   $("btn-close").addEventListener("click", () => appWindow.close());
   $("btn-sidebar-quit").addEventListener("click", () => invoke("quit_app"));
 
@@ -797,18 +863,42 @@ async function init() {
 
   initOoklaDial();
 
-  $("btn-run-speedtest").addEventListener("click", async () => {
-    const btn = $("btn-run-speedtest");
-    btn.disabled = true;
-    btn.textContent = "Testing...";
+  let speedTestRunning = false;
+  function resetSpeedTestMeter(statusLabel = "READY") {
     stWaveSamples = [];
     if ($("st-wave-path")) $("st-wave-path").setAttribute("d", "");
-    updateOoklaDial(0, "ping");
+    $("st-progress-fill").style.width = "0%";
+    $("st-stage-label").textContent = statusLabel;
+    $("st-live-mbps").textContent = "0.00";
+    updateOoklaDial(0, "download");
     $("st-ping").textContent = "-- ms";
     $("st-jitter").textContent = "-- ms";
     $("st-download").textContent = "-- Mbps";
     $("st-upload").textContent = "-- Mbps";
-    $("st-exit-info").textContent = "Measuring ping, multi-stream download & upload...";
+    $("st-exit-info").textContent = getActiveServerContext();
+  }
+
+  $("btn-reset-speedtest")?.addEventListener("click", async () => {
+    if (speedTestRunning) {
+      await invoke("cancel_speed_test_cmd").catch(() => {});
+    }
+    resetSpeedTestMeter("READY");
+  });
+
+  $("btn-run-speedtest").addEventListener("click", async () => {
+    const btn = $("btn-run-speedtest");
+    if (speedTestRunning) {
+      btn.disabled = true;
+      btn.textContent = "Stopping...";
+      await invoke("cancel_speed_test_cmd").catch(() => {});
+      return;
+    }
+
+    speedTestRunning = true;
+    btn.className = "btn-primary btn-stop-test";
+    btn.textContent = "■ Stop Test";
+    resetSpeedTestMeter("PING");
+    $("st-exit-info").textContent = `${getActiveServerContext()} • Measuring speed & location...`;
     try {
       state.speedtests = await invoke("run_speed_test_cmd");
       renderSpeedtestHistory();
@@ -821,14 +911,22 @@ async function init() {
         $("st-jitter").textContent = `${latest.jitter_ms.toFixed(1)} ms`;
         $("st-download").textContent = `${latest.download_mbps.toFixed(2)} Mbps`;
         $("st-upload").textContent = `${latest.upload_mbps.toFixed(2)} Mbps`;
-        $("st-exit-info").textContent = `${latest.exit_ip} • ${latest.country} • ${latest.isp} (${latest.via_vpn ? "Via VPN" : "Direct ISP"})`;
+        $("st-exit-info").textContent = `${getActiveServerContext()} • Exit: ${latest.exit_ip} • ${latest.country} • ${latest.isp}`;
       }
       showToast("Speed test complete");
     } catch (err) {
-      $("st-stage-label").textContent = "ERROR";
-      showToast(String(err), "err");
+      const msg = String(err);
+      if (msg.includes("SPEEDTEST_CANCELLED")) {
+        resetSpeedTestMeter("STOPPED");
+        showToast("Speed test stopped");
+      } else {
+        $("st-stage-label").textContent = "ERROR";
+        showToast(msg, "err");
+      }
     } finally {
+      speedTestRunning = false;
       btn.disabled = false;
+      btn.className = "btn-primary";
       btn.textContent = "GO • Start Test";
     }
   });
@@ -867,6 +965,16 @@ async function init() {
   });
 
   // Settings
+  document.querySelectorAll("#theme-picker-grid .theme-card").forEach((card) => {
+    card.addEventListener("click", () => {
+      const nextTheme = card.dataset.themeId || "ocean_cyber";
+      applyTheme(nextTheme);
+      if (state.settings) {
+        state.settings = { ...state.settings, ui_theme: nextTheme };
+        persistSettingsFromObject(state.settings);
+      }
+    });
+  });
   $("set-dns-preset").addEventListener("change", (e) => {
     $("custom-dns-wrap").hidden = e.target.value !== "custom";
   });
