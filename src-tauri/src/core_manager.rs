@@ -380,7 +380,7 @@ impl CoreState {
             .map(Stdio::from)
             .unwrap_or_else(|_| Stdio::null());
 
-        // Start sing-box
+        // Start sing-box with ABOVE_NORMAL_PRIORITY_CLASS (0x8000) so Steam/game decompression doesn't starve VPN throughput
         let mut child = Command::new(&paths.sing_box_exe)
             .args([
                 "run",
@@ -389,7 +389,7 @@ impl CoreState {
                 "-D",
                 &paths.core_dir.to_string_lossy(),
             ])
-            .creation_flags(CREATE_NO_WINDOW)
+            .creation_flags(CREATE_NO_WINDOW | 0x0000_8000)
             .stdout(Stdio::null())
             .stderr(stderr_cfg)
             .spawn()
