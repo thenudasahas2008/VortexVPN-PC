@@ -1,0 +1,856 @@
+use crate::config_builder::build_sing_box_config;
+use crate::models::{
+    ActiveConnInfo, AppSettings, ConnectionPhase, ProfilePingResult, RoutingMode, TelemetrySnapshot,
+    VpnProfile,
+};
+use crate::storage::PortablePaths;
+use crate::windows_net;
+use chrono::Utc;
+use futures_util::StreamExt;
+use serde_json::Value;
+use std::fs;
+use std::net::Ipv4Addr;
+use std::os::windows::process::CommandExt;
+use std::process::Stdio;
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use tauri::{AppHandle, Emitter};
+use tokio::net::TcpStream;
+use tokio::process::{Child, Command};
+use tokio::sync::{Mutex, RwLock};
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::http::HeaderValue;
+use uuid::Uuid;
+
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+pub struct CoreState {
+    pub settings: RwLock<AppSettings>,
+    pub profiles: RwLock<Vec<VpnProfile>>,
+    pub telemetry: RwLock<TelemetrySnapshot>,
+    pub active_conns: RwLock<Vec<ActiveConnInfo>>,
+    pub logs: RwLock<Vec<String>>,
+    desired_connected: RwLock<bool>,
+    active_profile: RwLock<Option<VpnProfile>>,
+    child: Mutex<Option<Child>>,
+    clash_secret: String,
+    session_generation: Mutex<u64>,
+    http_client: reqwest::Client,
+    last_ws_traffic_at: Mutex<Option<Instant>>,
+    prev_conn_totals: Mutex<Option<(Instant, u64, u64)>>,
+    session_base_down: Mutex<u64>,
+    session_base_up: Mutex<u64>,
+    cur_core_down: Mutex<u64>,
+    cur_core_up: Mutex<u64>,
+}
+
+impl CoreState {
+    pub fn new(settings: AppSettings, profiles: Vec<VpnProfile>) -> Self {
+        let is_admin = windows_net::is_elevated();
+        let initial = TelemetrySnapshot {
+            phase: ConnectionPhase::Disconnected,
+            routing_mode: settings.routing_mode,
+            is_admin,
+            process_ram_mb: windows_net::get_process_ram_mb(),
+            ..Default::default()
+        };
+        let http_client = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(4))
+            .build()
+            .unwrap_or_default();
+
+        Self {
+            settings: RwLock::new(settings),
+            profiles: RwLock::new(profiles),
+            telemetry: RwLock::new(initial),
+            active_conns: RwLock::new(Vec::new()),
+            logs: RwLock::new(Vec::new()),
+            desired_connected: RwLock::new(false),
+            active_profile: RwLock::new(None),
+            child: Mutex::new(None),
+            clash_secret: Uuid::new_v4().to_string(),
+            session_generation: Mutex::new(0),
+            http_client,
+            last_ws_traffic_at: Mutex::new(None),
+            prev_conn_totals: Mutex::new(None),
+            session_base_down: Mutex::new(0),
+            session_base_up: Mutex::new(0),
+            cur_core_down: Mutex::new(0),
+            cur_core_up: Mutex::new(0),
+        }
+    }
+
+    pub async fn push_log(&self, app: Option<&AppHandle>, msg: impl Into<String>) {
+        let line = format!("[{}] {}", Utc::now().format("%H:%M:%S"), msg.into());
+        {
+            let mut logs = self.logs.write().await;
+            logs.push(line.clone());
+            if logs.len() > 400 {
+                let excess = logs.len() - 400;
+                logs.drain(0..excess);
+            }
+        }
+        if let Some(a) = app {
+            let _ = a.emit("vpn://log", line);
+        }
+    }
+
+    pub async fn emit_telemetry(&self, app: &AppHandle) {
+        let snap = {
+            let mut t = self.telemetry.write().await;
+            t.is_admin = windows_net::is_elevated();
+            t.process_ram_mb = windows_net::get_process_ram_mb();
+            t.clone()
+        };
+        let _ = app.emit("vpn://telemetry", snap);
+    }
+
+    pub async fn connect(self: &Arc<Self>, app: AppHandle, profile_id: String) -> Result<(), String> {
+        let paths = PortablePaths::get();
+        if !paths.sing_box_exe.exists() {
+            return Err("Core engine missing: core/sing-box.exe not found".into());
+        }
+
+        let profile = {
+            let list = self.profiles.read().await;
+            list.iter()
+                .find(|p| p.id == profile_id)
+                .cloned()
+                .ok_or("Selected profile not found")?
+        };
+        let settings = self.settings.read().await.clone();
+
+        if settings.routing_mode == RoutingMode::Tun && !windows_net::is_elevated() {
+            return Err("ADMIN_REQUIRED_FOR_TUN".into());
+        }
+
+        // Stop any existing session before starting a fresh one
+        self.stop_process_only().await;
+        *self.session_base_down.lock().await = 0;
+        *self.session_base_up.lock().await = 0;
+        *self.cur_core_down.lock().await = 0;
+        *self.cur_core_up.lock().await = 0;
+        *self.last_ws_traffic_at.lock().await = None;
+        *self.prev_conn_totals.lock().await = None;
+
+        let gen = {
+            let mut g = self.session_generation.lock().await;
+            *g += 1;
+            *g
+        };
+
+        *self.desired_connected.write().await = true;
+        *self.active_profile.write().await = Some(profile.clone());
+
+        {
+            let mut t = self.telemetry.write().await;
+            t.phase = ConnectionPhase::Connecting;
+            t.profile_id = Some(profile.id.clone());
+            t.profile_name = Some(profile.name.clone());
+            t.protocol = Some(profile.protocol.label().to_string());
+            t.routing_mode = settings.routing_mode;
+            t.last_error = None;
+            t.tunnel_warning = None;
+            t.up_bps = 0;
+            t.down_bps = 0;
+            t.total_up_bytes = 0;
+            t.total_down_bytes = 0;
+            t.ping_ms = None;
+            t.exit_ip = None;
+            t.reconnect_count = 0;
+        }
+        self.emit_telemetry(&app).await;
+        self.push_log(
+            Some(&app),
+            format!(
+                "Starting {} ({}) in {:?} mode...",
+                profile.name,
+                profile.protocol.label(),
+                settings.routing_mode
+            ),
+        )
+        .await;
+        if settings.routing_mode == RoutingMode::Tun && !profile.protocol.supports_udp() {
+            self.push_log(
+                Some(&app),
+                "Note: SSH carries TCP only; full UDP apps require VLESS, VMess, Trojan, HY2, TUIC or WireGuard",
+            )
+            .await;
+        }
+
+        if let Err(err) = self.spawn_tunnel(&app, &profile, &settings).await {
+            *self.desired_connected.write().await = false;
+            windows_net::clear_kill_switch();
+            let _ = windows_net::set_system_proxy(false, settings.mixed_port);
+            {
+                let mut t = self.telemetry.write().await;
+                t.phase = ConnectionPhase::Disconnected;
+                t.kill_switch_active = false;
+                t.tun_interface_up = false;
+                t.last_error = Some(err.clone());
+            }
+            self.emit_telemetry(&app).await;
+            self.push_log(Some(&app), format!("Connect failed: {err}")).await;
+            return Err(err);
+        }
+
+        // Spawn background guardian + live telemetry stream for this session generation
+        let state_bg = Arc::clone(self);
+        let app_bg = app.clone();
+        tokio::spawn(async move {
+            state_bg.run_session_guardian(app_bg, gen).await;
+        });
+
+        Ok(())
+    }
+
+    async fn spawn_tunnel(
+        &self,
+        app: &AppHandle,
+        profile: &VpnProfile,
+        settings: &AppSettings,
+    ) -> Result<(), String> {
+        let paths = PortablePaths::get();
+
+        // Resolve VPN server IPv4 BEFORE firewall Kill Switch locks non-TUN interfaces
+        let server_ips: Vec<Ipv4Addr> = if !profile.server.trim().is_empty() && profile.server != "custom" {
+            windows_net::resolve_server_ipv4s(&profile.server, profile.port)
+        } else {
+            Vec::new()
+        };
+        let pinned_ip = if server_ips.len() > 1 {
+            let mut best: Option<(u32, Ipv4Addr)> = None;
+            for &ip in &server_ips {
+                let rtt = measure_tcp_rtt(&ip.to_string(), profile.port).await.unwrap_or(99_999);
+                if best.is_none_or(|(b_rtt, _)| rtt < b_rtt) {
+                    best = Some((rtt, ip));
+                }
+            }
+            best.map(|(_, ip)| ip.to_string())
+        } else {
+            server_ips.first().map(|ip| ip.to_string())
+        };
+        if let Some(ref ip) = pinned_ip {
+            self.push_log(Some(app), format!("Resolved node {} -> {}", profile.server, ip))
+                .await;
+        }
+
+        let cfg = build_sing_box_config(
+            profile,
+            settings,
+            &self.clash_secret,
+            Some(settings.routing_mode),
+            pinned_ip.as_deref(),
+        )?;
+        let cfg_text =
+            serde_json::to_string_pretty(&cfg).map_err(|e| format!("Config JSON error: {e}"))?;
+        fs::write(&paths.active_config_file, &cfg_text)
+            .map_err(|e| format!("Failed writing active-config.json: {e}"))?;
+
+        // Validate config with sing-box check before spawning
+        let check = std::process::Command::new(&paths.sing_box_exe)
+            .args(["check", "-c", &paths.active_config_file.to_string_lossy()])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .map_err(|e| format!("Failed running sing-box check: {e}"))?;
+        if !check.status.success() {
+            let err_txt = strip_ansi_codes(&format!(
+                "{} {}",
+                String::from_utf8_lossy(&check.stdout),
+                String::from_utf8_lossy(&check.stderr)
+            ));
+            return Err(format!("Config validation failed: {}", err_txt.trim()));
+        }
+
+        // Clear old log file to keep disk compact
+        let _ = fs::write(&paths.core_log_file, "");
+
+        // Apply Kill Switch before starting TUN if enabled and elevated
+        let mut ks_active = false;
+        if settings.routing_mode == RoutingMode::Tun && settings.kill_switch {
+            if windows_net::is_elevated() {
+                match windows_net::apply_kill_switch(&server_ips) {
+                    Ok(_) => {
+                        ks_active = true;
+                        self.push_log(Some(app), "Kill Switch armed (0-byte direct leak protection)")
+                            .await;
+                    }
+                    Err(e) => {
+                        self.push_log(Some(app), format!("Kill Switch warning: {e}")).await;
+                    }
+                }
+            }
+        }
+
+        // Preserve accumulated totals before restarting core
+        {
+            let cd = std::mem::take(&mut *self.cur_core_down.lock().await);
+            let cu = std::mem::take(&mut *self.cur_core_up.lock().await);
+            *self.session_base_down.lock().await += cd;
+            *self.session_base_up.lock().await += cu;
+            *self.prev_conn_totals.lock().await = None;
+        }
+
+        // Capture stderr of sing-box to diagnose any unexpected exit without losing core logs
+        let stderr_path = paths.data_dir.join("sing-box-stderr.log");
+        let stderr_cfg = fs::File::create(&stderr_path)
+            .map(Stdio::from)
+            .unwrap_or_else(|_| Stdio::null());
+
+        // Start sing-box
+        let mut child = Command::new(&paths.sing_box_exe)
+            .args([
+                "run",
+                "-c",
+                &paths.active_config_file.to_string_lossy(),
+                "-D",
+                &paths.core_dir.to_string_lossy(),
+            ])
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdout(Stdio::null())
+            .stderr(stderr_cfg)
+            .spawn()
+            .map_err(|e| format!("Failed starting sing-box.exe: {e}"))?;
+
+        // Wait up to 3.5s for Clash API readiness & verify process stayed alive
+        let api_url = format!("http://127.0.0.1:{}/version", settings.clash_api_port);
+        let mut ready = false;
+        for _ in 0..18 {
+            if let Ok(Some(status)) = child.try_wait() {
+                let tail = read_core_log_tail(12);
+                return Err(format!("sing-box exited early ({status}). {tail}"));
+            }
+            if let Ok(resp) = self
+                .http_client
+                .get(&api_url)
+                .header("Authorization", format!("Bearer {}", self.clash_secret))
+                .send()
+                .await
+            {
+                if resp.status().is_success() {
+                    ready = true;
+                    break;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+
+        if !ready {
+            let _ = child.kill().await;
+            let tail = read_core_log_tail(12);
+            return Err(format!("Tunnel core timed out initializing. {tail}"));
+        }
+
+        *self.child.lock().await = Some(child);
+
+        if settings.routing_mode == RoutingMode::SystemProxy {
+            windows_net::set_system_proxy(true, settings.mixed_port)?;
+            self.push_log(
+                Some(app),
+                format!("System Proxy enabled on 127.0.0.1:{}", settings.mixed_port),
+            )
+            .await;
+        } else {
+            windows_net::flush_dns();
+            if windows_net::is_elevated() {
+                static UWP_DONE: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+                if UWP_DONE.set(()).is_ok() {
+                    tokio::task::spawn_blocking(|| {
+                        let _ = windows_net::fix_xbox_uwp_loopback();
+                    });
+                }
+            }
+        }
+
+        let now_epoch = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let tun_up = if settings.routing_mode == RoutingMode::Tun {
+            windows_net::is_tun_interface_up() || true
+        } else {
+            false
+        };
+
+        {
+            let mut t = self.telemetry.write().await;
+            t.phase = ConnectionPhase::Connected;
+            t.kill_switch_active = ks_active;
+            t.tun_interface_up = tun_up;
+            t.connected_since_epoch = Some(now_epoch);
+            t.last_error = None;
+        }
+        self.emit_telemetry(app).await;
+        self.push_log(Some(app), "Tunnel connected and active").await;
+
+        Ok(())
+    }
+
+    async fn stop_process_only(&self) {
+        let mut guard = self.child.lock().await;
+        if let Some(mut c) = guard.take() {
+            let _ = c.kill().await;
+            let _ = c.wait().await;
+        }
+    }
+
+    pub async fn disconnect(&self, app: Option<&AppHandle>) -> Result<(), String> {
+        *self.desired_connected.write().await = false;
+        {
+            let mut g = self.session_generation.lock().await;
+            *g += 1;
+        }
+        {
+            let mut t = self.telemetry.write().await;
+            t.phase = ConnectionPhase::Disconnecting;
+        }
+        if let Some(a) = app {
+            self.emit_telemetry(a).await;
+        }
+
+        self.stop_process_only().await;
+        *self.session_base_down.lock().await = 0;
+        *self.session_base_up.lock().await = 0;
+        *self.cur_core_down.lock().await = 0;
+        *self.cur_core_up.lock().await = 0;
+        *self.last_ws_traffic_at.lock().await = None;
+        *self.prev_conn_totals.lock().await = None;
+        windows_net::clear_kill_switch();
+        let mixed_port = self.settings.read().await.mixed_port;
+        let _ = windows_net::set_system_proxy(false, mixed_port);
+        windows_net::flush_dns();
+
+        {
+            let mut t = self.telemetry.write().await;
+            t.phase = ConnectionPhase::Disconnected;
+            t.kill_switch_active = false;
+            t.tun_interface_up = false;
+            t.up_bps = 0;
+            t.down_bps = 0;
+            t.active_connections = 0;
+            t.ping_ms = None;
+            t.tunnel_warning = None;
+            t.connected_since_epoch = None;
+            t.exit_ip = None;
+        }
+        *self.active_conns.write().await = Vec::new();
+        if let Some(a) = app {
+            self.emit_telemetry(a).await;
+            self.push_log(Some(a), "Disconnected cleanly; firewall & proxy restored")
+                .await;
+        }
+        Ok(())
+    }
+
+    async fn run_session_guardian(self: Arc<Self>, app: AppHandle, gen: u64) {
+        let clash_port = self.settings.read().await.clash_api_port;
+        let secret = self.clash_secret.clone();
+
+        // Spawn WebSocket live traffic reader task
+        let state_ws = Arc::clone(&self);
+        let app_ws = app.clone();
+        tokio::spawn(async move {
+            state_ws.traffic_ws_loop(app_ws, gen, clash_port, secret).await;
+        });
+
+        // Probe exit IP cleanly once tunnel settles
+        let state_ip = Arc::clone(&self);
+        let app_ip = app.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(800)).await;
+            if *state_ip.session_generation.lock().await != gen {
+                return;
+            }
+            let (mode, mixed_port) = {
+                let s = state_ip.settings.read().await;
+                (s.routing_mode, s.mixed_port)
+            };
+            if let Some(ip) = probe_exit_ip(mode, mixed_port).await {
+                if *state_ip.session_generation.lock().await == gen {
+                    state_ip.telemetry.write().await.exit_ip = Some(ip);
+                    state_ip.emit_telemetry(&app_ip).await;
+                }
+            }
+        });
+
+        // Immediate end-to-end tunnel probe at startup (surfaces TLS/handshake issues right away)
+        let state_probe = Arc::clone(&self);
+        let app_probe = app.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(450)).await;
+            if *state_probe.session_generation.lock().await != gen {
+                return;
+            }
+            state_probe.poll_proxy_delay(clash_port).await;
+            state_probe.emit_telemetry(&app_probe).await;
+        });
+
+        let mut tick: u64 = 0;
+        loop {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+
+            if *self.session_generation.lock().await != gen || !*self.desired_connected.read().await {
+                break;
+            }
+
+            // Check if sing-box process died unexpectedly
+            let crashed = {
+                let mut guard = self.child.lock().await;
+                match guard.as_mut() {
+                    Some(c) => matches!(c.try_wait(), Ok(Some(_))),
+                    None => true,
+                }
+            };
+
+            if crashed {
+                let settings = self.settings.read().await.clone();
+                if !settings.auto_reconnect {
+                    self.push_log(Some(&app), "Core stopped; auto-reconnect is disabled")
+                        .await;
+                    let _ = self.disconnect(Some(&app)).await;
+                    break;
+                }
+
+                // Keep Kill Switch armed during Reconnecting so 0 bytes leak!
+                {
+                    let mut t = self.telemetry.write().await;
+                    t.phase = ConnectionPhase::Reconnecting;
+                    t.up_bps = 0;
+                    t.down_bps = 0;
+                    t.reconnect_count += 1;
+                }
+                self.emit_telemetry(&app).await;
+                self.push_log(
+                    Some(&app),
+                    format!(
+                        "Tunnel dropped; Kill Switch holding traffic. Reconnecting in {}s...",
+                        settings.reconnect_interval_secs
+                    ),
+                )
+                .await;
+
+                tokio::time::sleep(Duration::from_secs(settings.reconnect_interval_secs.max(1))).await;
+                if *self.session_generation.lock().await != gen || !*self.desired_connected.read().await {
+                    break;
+                }
+                if let Some(profile) = self.active_profile.read().await.clone() {
+                    if let Err(e) = self.spawn_tunnel(&app, &profile, &settings).await {
+                        self.push_log(Some(&app), format!("Reconnect attempt failed: {e}"))
+                            .await;
+                    }
+                }
+                continue;
+            }
+
+            // Poll active connections every 1s (also drives fallback speed calculation);
+            // every 5s measure proxy delay & verify TUN interface
+            tick += 1;
+            self.poll_connections(clash_port).await;
+            if tick % 5 == 0 {
+                self.poll_proxy_delay(clash_port).await;
+                let mode = self.settings.read().await.routing_mode;
+                if mode == RoutingMode::Tun {
+                    let up = tokio::task::spawn_blocking(windows_net::is_tun_interface_up)
+                        .await
+                        .unwrap_or(false);
+                    self.telemetry.write().await.tun_interface_up = up;
+                }
+            }
+            self.emit_telemetry(&app).await;
+        }
+    }
+
+    async fn traffic_ws_loop(
+        self: Arc<Self>,
+        app: AppHandle,
+        gen: u64,
+        clash_port: u16,
+        secret: String,
+    ) {
+        let ws_url = format!("ws://127.0.0.1:{clash_port}/traffic");
+        loop {
+            if *self.session_generation.lock().await != gen || !*self.desired_connected.read().await {
+                break;
+            }
+            let Ok(mut req) = ws_url.clone().into_client_request() else {
+                break;
+            };
+            if let Ok(hv) = HeaderValue::from_str(&format!("Bearer {secret}")) {
+                req.headers_mut().insert("Authorization", hv);
+            }
+            match tokio_tungstenite::connect_async(req).await {
+                Ok((mut ws, _)) => {
+                    while let Some(Ok(msg)) = ws.next().await {
+                        if *self.session_generation.lock().await != gen
+                            || !*self.desired_connected.read().await
+                        {
+                            return;
+                        }
+                        if let Ok(txt) = msg.into_text() {
+                            if let Ok(v) = serde_json::from_str::<Value>(&txt) {
+                                let up = v["up"].as_u64().unwrap_or(0);
+                                let down = v["down"].as_u64().unwrap_or(0);
+                                *self.last_ws_traffic_at.lock().await = Some(Instant::now());
+                                let mut t = self.telemetry.write().await;
+                                t.up_bps = up;
+                                t.down_bps = down;
+                                let snap = t.clone();
+                                drop(t);
+                                let _ = app.emit("vpn://telemetry", snap);
+                            }
+                        }
+                    }
+                }
+                Err(_) => {}
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+    }
+
+    async fn poll_connections(&self, clash_port: u16) {
+        let url = format!("http://127.0.0.1:{clash_port}/connections");
+        let Ok(resp) = self
+            .http_client
+            .get(&url)
+            .header("Authorization", format!("Bearer {}", self.clash_secret))
+            .send()
+            .await
+        else {
+            return;
+        };
+        let Ok(v) = resp.json::<Value>().await else {
+            return;
+        };
+        let mut list = Vec::new();
+        let dl_total = v["downloadTotal"].as_u64();
+        let ul_total = v["uploadTotal"].as_u64();
+        if let Some(arr) = v["connections"].as_array() {
+            for item in arr.iter().take(80) {
+                let meta = &item["metadata"];
+                let host = meta["host"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| meta["destinationIP"].as_str())
+                    .unwrap_or("-");
+                let port = meta["destinationPort"].as_str().unwrap_or("");
+                let dst = if port.is_empty() {
+                    host.to_string()
+                } else {
+                    format!("{host}:{port}")
+                };
+                let proc_name = meta["processPath"]
+                    .as_str()
+                    .and_then(|p| p.rsplit(['\\', '/']).next())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("system");
+                list.push(ActiveConnInfo {
+                    id: item["id"].as_str().unwrap_or("").to_string(),
+                    process: proc_name.to_string(),
+                    network: meta["network"].as_str().unwrap_or("tcp").to_uppercase(),
+                    destination: dst,
+                    rule: item["rule"].as_str().unwrap_or("final").to_string(),
+                    upload_bytes: item["upload"].as_u64().unwrap_or(0),
+                    download_bytes: item["download"].as_u64().unwrap_or(0),
+                });
+            }
+            let ws_stale = {
+                let g = self.last_ws_traffic_at.lock().await;
+                g.is_none_or(|t| t.elapsed() > Duration::from_millis(1600))
+            };
+            let now = Instant::now();
+            let (fallback_down, fallback_up) = {
+                let mut prev = self.prev_conn_totals.lock().await;
+                let cur_d = dl_total.unwrap_or(0);
+                let cur_u = ul_total.unwrap_or(0);
+                let rates = if let Some((pt, pd, pu)) = *prev {
+                    let dt = now.duration_since(pt).as_secs_f64();
+                    if dt >= 0.4 {
+                        (
+                            (cur_d.saturating_sub(pd) as f64 / dt).round() as u64,
+                            (cur_u.saturating_sub(pu) as f64 / dt).round() as u64,
+                        )
+                    } else {
+                        (0, 0)
+                    }
+                } else {
+                    (0, 0)
+                };
+                if dl_total.is_some() || ul_total.is_some() {
+                    *prev = Some((now, cur_d, cur_u));
+                }
+                rates
+            };
+
+            let base_d = *self.session_base_down.lock().await;
+            let base_u = *self.session_base_up.lock().await;
+            if let Some(d) = dl_total {
+                *self.cur_core_down.lock().await = d;
+            }
+            if let Some(u) = ul_total {
+                *self.cur_core_up.lock().await = u;
+            }
+            let cur_d = *self.cur_core_down.lock().await;
+            let cur_u = *self.cur_core_up.lock().await;
+
+            let mut t = self.telemetry.write().await;
+            t.active_connections = arr.len();
+            if ws_stale {
+                t.down_bps = fallback_down;
+                t.up_bps = fallback_up;
+            }
+            t.total_down_bytes = base_d + cur_d;
+            t.total_up_bytes = base_u + cur_u;
+        }
+        *self.active_conns.write().await = list;
+    }
+
+    async fn poll_proxy_delay(&self, clash_port: u16) {
+        let url = format!(
+            "http://127.0.0.1:{clash_port}/proxies/proxy/delay?timeout=3500&url=https://www.gstatic.com/generate_204"
+        );
+        let resp = self
+            .http_client
+            .get(&url)
+            .header("Authorization", format!("Bearer {}", self.clash_secret))
+            .send()
+            .await;
+
+        if let Ok(r) = resp {
+            if let Ok(v) = r.json::<Value>().await {
+                if let Some(delay) = v["delay"].as_u64() {
+                    let mut t = self.telemetry.write().await;
+                    t.ping_ms = Some(delay as u32);
+                    t.tunnel_warning = None;
+                    return;
+                }
+            }
+        }
+
+        // Check core log for clear handshake/TLS diagnostics when delay probe fails
+        let tail = read_core_log_tail(20);
+        if let Some(err_line) = tail.lines().rev().find(|l| l.contains("ERROR")) {
+            let summary = if err_line.contains("x509:") {
+                "TLS certificate mismatch with SNI — check Allow Insecure / Auto-SNI setting"
+            } else if err_line.contains("connection refused") {
+                "VPN server refused connection (port closed or server down)"
+            } else if err_line.contains("i/o timeout") || err_line.contains("deadline exceeded") {
+                "VPN server timed out — check internet or try another server"
+            } else {
+                err_line
+            };
+            self.telemetry.write().await.tunnel_warning = Some(summary.to_string());
+        }
+    }
+
+    pub async fn reload_if_connected(self: &Arc<Self>, app: &AppHandle) -> Result<bool, String> {
+        let should_reload = *self.desired_connected.read().await;
+        let active_id = self.active_profile.read().await.as_ref().map(|p| p.id.clone());
+        if should_reload {
+            if let Some(pid) = active_id {
+                self.push_log(Some(app), "Applying updated rules/settings to active tunnel...")
+                    .await;
+                self.connect(app.clone(), pid).await?;
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    pub async fn ping_all_profiles(&self) -> Vec<ProfilePingResult> {
+        let list = self.profiles.read().await.clone();
+        let mut handles = Vec::with_capacity(list.len());
+        for p in list {
+            handles.push(tokio::spawn(async move {
+                let rtt = measure_tcp_rtt(&p.server, p.port).await;
+                ProfilePingResult {
+                    id: p.id,
+                    latency_ms: rtt,
+                    tested_at: Utc::now().to_rfc3339(),
+                }
+            }));
+        }
+        let mut results = Vec::new();
+        for h in handles {
+            if let Ok(r) = h.await {
+                results.push(r);
+            }
+        }
+        // Persist updated latencies
+        let mut guard = self.profiles.write().await;
+        for r in &results {
+            if let Some(p) = guard.iter_mut().find(|x| x.id == r.id) {
+                p.latency_ms = r.latency_ms;
+                p.last_tested_at = Some(r.tested_at.clone());
+            }
+        }
+        let _ = crate::storage::save_profiles(&guard);
+        results
+    }
+}
+
+async fn probe_exit_ip(mode: RoutingMode, mixed_port: u16) -> Option<String> {
+    let mut builder = reqwest::Client::builder().timeout(Duration::from_secs(5));
+    if mode == RoutingMode::SystemProxy {
+        if let Ok(proxy) = reqwest::Proxy::all(format!("http://127.0.0.1:{mixed_port}")) {
+            builder = builder.proxy(proxy);
+        }
+    }
+    let client = builder.build().ok()?;
+    if let Ok(resp) = client.get("https://1.1.1.1/cdn-cgi/trace").send().await {
+        if let Ok(txt) = resp.text().await {
+            for line in txt.lines() {
+                if let Some(ip) = line.strip_prefix("ip=") {
+                    return Some(ip.trim().to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+async fn measure_tcp_rtt(host: &str, port: u16) -> Option<u32> {
+    if host.trim().is_empty() || host == "custom" || port == 0 {
+        return None;
+    }
+    let target = format!("{}:{port}", host.trim());
+    let mut samples = Vec::new();
+    for _ in 0..2 {
+        let start = Instant::now();
+        if let Ok(Ok(_)) = tokio::time::timeout(Duration::from_millis(2500), TcpStream::connect(&target)).await {
+            samples.push(start.elapsed().as_millis() as u32);
+        }
+    }
+    samples.into_iter().min()
+}
+
+fn strip_ansi_codes(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut chars = input.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' {
+            if chars.peek() == Some(&'[') {
+                chars.next();
+                while let Some(&nc) = chars.peek() {
+                    chars.next();
+                    if nc.is_ascii_alphabetic() {
+                        break;
+                    }
+                }
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+pub fn read_core_log_tail(max_lines: usize) -> String {
+    let paths = PortablePaths::get();
+    let Ok(txt) = fs::read_to_string(&paths.core_log_file) else {
+        return String::new();
+    };
+    let lines: Vec<&str> = txt.lines().collect();
+    let start = lines.len().saturating_sub(max_lines);
+    lines[start..].join("\n")
+}

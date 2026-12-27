@@ -1,0 +1,24 @@
+# Rust / Tauri build & portable binaries
+src-tauri/target/
+VortexVPN.exe
+core/sing-box.exe
+core/wintun.dll
+installer_build/nsis/
+installer_build/*.bmp
+*.log
+
+# User profiles, logs, webview cache (NEVER commit personal VPN configs)
+data/
+**/data/
+
+# Android Gradle & signing keys / native AAR caches
+mobile-android/.gradle/
+mobile-android/.kotlin/
+mobile-android/**/build/
+mobile-android/local.properties
+mobile-android/app/vortexvpn-release.jks
+mobile-android/app/libs/*.aar
+*.apk
+*.aab
+*.exe
+*.msi

@@ -1,0 +1,792 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="dark">
+  <title>VortexVPN</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Custom Frameless Titlebar -->
+    <header class="titlebar" data-tauri-drag-region>
+      <div class="titlebar-brand" data-tauri-drag-region>
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none">
+            <path d="M12 2.5L19.5 5.2V11.8C19.5 16.4 16.2 19.8 12 21.6C7.8 19.8 4.5 16.4 4.5 11.8V5.2L12 2.5Z" stroke="currentColor" stroke-width="1.8" fill="rgba(34,211,238,0.12)"/>
+            <path d="M8.4 8.5L12 16.2L15.6 8.5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </div>
+        <div class="brand-text" data-tauri-drag-region>
+          <span class="brand-name">VortexVPN</span>
+          <span class="brand-tag">v1.0.8</span>
+        </div>
+      </div>
+
+      <div class="titlebar-meta">
+        <button id="btn-admin-pill" type="button" class="status-chip chip-ok" title="System protection status">
+          <span class="chip-dot" aria-hidden="true"></span>
+          <span id="admin-pill-text">Shield Ready</span>
+        </button>
+        <div class="status-chip chip-neutral" title="App working set RAM usage">
+          <span>RAM</span>
+          <strong id="ram-usage-text">-- MB</strong>
+        </div>
+      </div>
+
+      <div class="window-controls">
+        <button id="btn-tray" type="button" class="win-btn" aria-label="Minimize to system tray" title="Hide to Tray">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 12.5h10M8 3v6.5m0 0L5.2 6.8M8 9.5l2.8-2.7" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>
+        </button>
+        <button id="btn-minimize" type="button" class="win-btn" aria-label="Minimize window" title="Minimize">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.5h9" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+        </button>
+        <button id="btn-close" type="button" class="win-btn win-btn-close" aria-label="Close to tray" title="Close (Minimize to Tray)">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8m0-8l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+        </button>
+      </div>
+    </header>
+
+    <div class="workspace">
+      <!-- Navigation Rail -->
+      <aside class="sidebar">
+        <nav aria-label="Primary">
+          <ul class="nav-list">
+            <li>
+              <button type="button" class="nav-item active" data-view="dashboard" aria-current="page">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v9m4.95-6.95a7 7 0 1 1-9.9 0" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/></svg>
+                <span>Dashboard</span>
+              </button>
+            </li>
+            <li>
+              <button type="button" class="nav-item" data-view="profiles">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h10" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/></svg>
+                <span>Configs</span>
+                <span id="nav-profile-count" class="nav-badge">0</span>
+              </button>
+            </li>
+            <li>
+              <button type="button" class="nav-item" data-view="speedtest">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 13l4-4M4.93 17.07a10 10 0 1 1 14.14 0" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/></svg>
+                <span>Speed Test</span>
+              </button>
+            </li>
+            <li>
+              <button type="button" class="nav-item" data-view="monitor">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h4l3-7 4 14 3-7h4" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>
+                <span>Monitor &amp; Logs</span>
+              </button>
+            </li>
+            <li>
+              <button type="button" class="nav-item" data-view="settings">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3" stroke="currentColor" stroke-width="2" fill="none"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09c-.66 0-1.25.4-1.51 1z" stroke="currentColor" stroke-width="1.6" fill="none"/></svg>
+                <span>Settings</span>
+              </button>
+            </li>
+          </ul>
+        </nav>
+
+        <div class="sidebar-footer">
+          <div class="mini-status-box">
+            <div class="mini-row">
+              <span>Mode</span>
+              <strong id="sidebar-mode">Full System</strong>
+            </div>
+            <div class="mini-row">
+              <span>Leak Guard</span>
+              <strong id="sidebar-ks">Always On</strong>
+            </div>
+            <div class="mini-row">
+              <span>Engine</span>
+              <strong id="sidebar-core">Ready</strong>
+            </div>
+          </div>
+          <button id="btn-sidebar-quit" type="button" class="btn-ghost-danger">
+            Quit &amp; Disconnect
+          </button>
+        </div>
+      </aside>
+
+      <!-- Main Viewport -->
+      <main id="main-content" class="main-panel">
+        <!-- Elevation Alert Banner -->
+        <div id="admin-banner" class="alert-banner" hidden>
+          <div class="alert-copy">
+            <strong>Full-System Protection Needs Elevation</strong>
+            <span>Grant Windows permission once so all apps, games, and zero-leak protection work system-wide, or switch to Proxy mode in Settings.</span>
+          </div>
+          <button id="btn-banner-elevate" type="button" class="btn-primary">Grant Permission</button>
+        </div>
+
+        <!-- Live Tunnel Health Warning Banner -->
+        <div id="tunnel-warning-banner" class="alert-banner" hidden>
+          <div class="alert-copy">
+            <strong>Connection Handshake Warning</strong>
+            <span id="tunnel-warning-text">Checking server handshake...</span>
+          </div>
+          <button id="btn-warning-logs" type="button" class="btn-secondary">View Logs</button>
+        </div>
+
+        <!-- VIEW 1: DASHBOARD -->
+        <section id="view-dashboard" class="view active" aria-labelledby="dash-title">
+          <h1 id="dash-title" class="visually-hidden">VPN Connection Dashboard</h1>
+
+          <div class="dash-hero card">
+            <div class="hero-left">
+              <div class="power-wrap">
+                <button id="btn-power" type="button" class="power-btn state-disconnected" aria-label="Connect VPN">
+                  <svg class="power-ring" viewBox="0 0 120 120" aria-hidden="true">
+                    <circle class="ring-track" cx="60" cy="60" r="54" />
+                    <circle class="ring-arc" cx="60" cy="60" r="54" />
+                  </svg>
+                  <span class="power-core">
+                    <svg class="power-glyph" viewBox="0 0 24 24" aria-hidden="true">
+                      <path d="M12 3v8M16.95 6.05a7.5 7.5 0 1 1-9.9 0" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" fill="none"/>
+                    </svg>
+                    <span id="power-label" class="power-label">CONNECT</span>
+                  </span>
+                </button>
+              </div>
+
+              <div class="hero-state">
+                <div class="state-badge-row">
+                  <span id="conn-badge" class="conn-badge badge-off">
+                    <span class="badge-dot" aria-hidden="true"></span>
+                    <span id="conn-badge-text">Disconnected</span>
+                  </span>
+                  <span id="mode-badge" class="mode-badge">Full-System Shield</span>
+                </div>
+                <h2 id="hero-profile-name" class="hero-profile-title">No Config Selected</h2>
+                <p id="hero-subtitle" class="hero-subtitle">Import a VLESS, VMess, Trojan, Shadowsocks, Hysteria2, TUIC or WireGuard config to start.</p>
+
+                <div class="hero-meta-grid">
+                  <div class="meta-item">
+                    <span class="meta-k">Session Time</span>
+                    <strong id="meta-uptime">00:00:00</strong>
+                  </div>
+                  <div class="meta-item">
+                    <span class="meta-k">Exit IP</span>
+                    <strong id="meta-exit-ip">--.--.--.--</strong>
+                  </div>
+                  <div class="meta-item">
+                    <span class="meta-k">Ping</span>
+                    <strong id="meta-ping">-- ms</strong>
+                  </div>
+                  <div class="meta-item">
+                    <span class="meta-k">Auto-Recovered</span>
+                    <strong id="meta-drops">0</strong>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="hero-right">
+              <div class="field-group">
+                <label for="quick-profile-select">Active Server Config</label>
+                <div class="inline-select-row">
+                  <select id="quick-profile-select" class="input-control"></select>
+                  <button id="btn-quick-add" type="button" class="btn-secondary">+ Import</button>
+                </div>
+              </div>
+
+              <div class="always-on-card">
+                <div class="always-on-item">
+                  <span>Zero-Leak Kill Switch</span>
+                  <span class="always-pill"><i aria-hidden="true">✓</i> Always On</span>
+                </div>
+                <div class="always-on-item">
+                  <span>Auto-Reconnect Guard</span>
+                  <span class="always-pill"><i aria-hidden="true">✓</i> Always On</span>
+                </div>
+                <div class="always-on-item">
+                  <span>Full-Cone UDP &amp; DNS Shield</span>
+                  <span class="always-pill"><i aria-hidden="true">✓</i> Always On</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Live Speed Metric Cards -->
+          <div class="metrics-row">
+            <article class="metric-card card">
+              <div class="metric-head">
+                <span class="metric-title">Download Speed</span>
+                <span class="metric-arrow dl-color" aria-hidden="true">↓</span>
+              </div>
+              <div class="metric-value-row">
+                <strong id="dl-speed-main" class="metric-big dl-color">0.00</strong>
+                <span id="dl-speed-unit" class="metric-unit">Mbps</span>
+              </div>
+              <div class="metric-foot">
+                <span id="dl-rate-bytes">0 KB/s</span>
+                <span>Total: <strong id="dl-total">0 MB</strong></span>
+              </div>
+            </article>
+
+            <article class="metric-card card">
+              <div class="metric-head">
+                <span class="metric-title">Upload Speed</span>
+                <span class="metric-arrow ul-color" aria-hidden="true">↑</span>
+              </div>
+              <div class="metric-value-row">
+                <strong id="ul-speed-main" class="metric-big ul-color">0.00</strong>
+                <span id="ul-speed-unit" class="metric-unit">Mbps</span>
+              </div>
+              <div class="metric-foot">
+                <span id="ul-rate-bytes">0 KB/s</span>
+                <span>Total: <strong id="ul-total">0 MB</strong></span>
+              </div>
+            </article>
+
+            <article class="metric-card card">
+              <div class="metric-head">
+                <span class="metric-title">Connection Health</span>
+                <span class="metric-arrow ok-color" aria-hidden="true">◈</span>
+              </div>
+              <div class="metric-value-row">
+                <strong id="active-conns-count" class="metric-big">0</strong>
+                <span class="metric-unit">Active Flows</span>
+              </div>
+              <div class="metric-foot">
+                <span>Adapter: <strong id="tun-state-text">Standby</strong></span>
+                <span>DNS Shield: <strong id="dns-state-text">ON</strong></span>
+              </div>
+            </article>
+          </div>
+
+          <!-- Real-Time Dual-Trace Telemetry Chart -->
+          <section class="chart-card card" aria-labelledby="chart-heading">
+            <div class="chart-header">
+              <div>
+                <h2 id="chart-heading">Real-Time Throughput (60s)</h2>
+                <span class="chart-sub" id="chart-peak-label">Peak: 0.00 Mbps ↓ / 0.00 Mbps ↑</span>
+              </div>
+              <div class="chart-legend">
+                <span class="legend-item"><i class="dot-dl" aria-hidden="true"></i> Download</span>
+                <span class="legend-item"><i class="dot-ul" aria-hidden="true"></i> Upload</span>
+              </div>
+            </div>
+            <div class="chart-canvas-wrap">
+              <svg id="speed-chart" viewBox="0 0 800 180" preserveAspectRatio="none" role="img" aria-label="Live download and upload throughput chart">
+                <defs>
+                  <linearGradient id="grad-dl" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stop-color="#22d3ee" stop-opacity="0.38"/>
+                    <stop offset="100%" stop-color="#22d3ee" stop-opacity="0.0"/>
+                  </linearGradient>
+                  <linearGradient id="grad-ul" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stop-color="#34d399" stop-opacity="0.32"/>
+                    <stop offset="100%" stop-color="#34d399" stop-opacity="0.0"/>
+                  </linearGradient>
+                </defs>
+                <g class="chart-grid">
+                  <line x1="0" y1="36" x2="800" y2="36"/>
+                  <line x1="0" y1="72" x2="800" y2="72"/>
+                  <line x1="0" y1="108" x2="800" y2="108"/>
+                  <line x1="0" y1="144" x2="800" y2="144"/>
+                </g>
+                <path id="area-dl" d="" fill="url(#grad-dl)"/>
+                <path id="area-ul" d="" fill="url(#grad-ul)"/>
+                <path id="line-dl" d="" fill="none" stroke="#22d3ee" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+                <path id="line-ul" d="" fill="none" stroke="#34d399" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+            </div>
+          </section>
+        </section>
+
+        <!-- VIEW 2: PROFILES / CONFIGS -->
+        <section id="view-profiles" class="view" aria-labelledby="profiles-title" hidden>
+          <div class="view-header">
+            <div>
+              <h1 id="profiles-title">Configs &amp; Server Profiles</h1>
+              <p class="view-desc">Supports VLESS, VMess, Trojan, Shadowsocks, Hysteria2, TUIC, WireGuard (.conf), SSH &amp; sing-box JSON.</p>
+            </div>
+            <div class="action-bar">
+              <button id="btn-paste-clipboard" type="button" class="btn-secondary">Paste Clipboard</button>
+              <button id="btn-open-import" type="button" class="btn-primary">+ Add Config</button>
+              <button id="btn-open-sub" type="button" class="btn-secondary">Sub URL</button>
+              <label class="btn-secondary file-btn" for="file-import-input">Load File</label>
+              <input id="file-import-input" type="file" accept=".txt,.conf,.json,.yaml,.yml" class="visually-hidden">
+            </div>
+          </div>
+
+          <div class="toolbar-row">
+            <search class="search-box">
+              <label for="profile-search" class="visually-hidden">Filter server configs</label>
+              <input id="profile-search" type="search" class="input-control" placeholder="Search by name, server, protocol, SNI..." autocorrect="off" autocapitalize="none" spellcheck="false">
+            </search>
+            <div class="toolbar-actions">
+              <button id="btn-ping-all" type="button" class="btn-secondary">Ping All Nodes</button>
+              <button id="btn-sort-fastest" type="button" class="btn-secondary">Sort Fastest</button>
+            </div>
+          </div>
+
+          <div id="profiles-list" class="profiles-grid"></div>
+        </section>
+
+        <!-- VIEW 3: SPEED TEST -->
+        <section id="view-speedtest" class="view" aria-labelledby="speedtest-title" hidden>
+          <div class="view-header">
+            <div>
+              <h1 id="speedtest-title">Speed Test</h1>
+              <p class="view-desc">Multi-stream Ping, Jitter, Download &amp; Upload speed meter.</p>
+            </div>
+            <button id="btn-run-speedtest" type="button" class="btn-primary">GO • Start Test</button>
+          </div>
+
+          <div class="speedtest-stage">
+            <div class="gauge-card card">
+              <div class="ookla-dial-wrap">
+                <svg id="ookla-svg" class="speed-gauge" viewBox="0 0 300 245" role="img" aria-label="Speedometer gauge">
+                  <defs>
+                    <linearGradient id="st-arc-dl" x1="0%" y1="100%" x2="100%" y2="0%">
+                      <stop offset="0%" stop-color="#06b6d4"/>
+                      <stop offset="100%" stop-color="#22d3ee"/>
+                    </linearGradient>
+                    <linearGradient id="st-arc-ul" x1="0%" y1="100%" x2="100%" y2="0%">
+                      <stop offset="0%" stop-color="#8b5cf6"/>
+                      <stop offset="100%" stop-color="#34d399"/>
+                    </linearGradient>
+                  </defs>
+                  <!-- 270 deg track from 135 deg to 405 deg centered at (150,135) r=104 -->
+                  <path id="gauge-track" class="gauge-track" d="M 76.5 208.5 A 104 104 0 1 1 223.5 208.5" fill="none" stroke-width="14" stroke-linecap="round"/>
+                  <path id="gauge-fill" class="gauge-fill" d="M 76.5 208.5 A 104 104 0 1 1 223.5 208.5" fill="none" stroke="url(#st-arc-dl)" stroke-width="14" stroke-linecap="round"/>
+                  <g id="ookla-ticks" class="ookla-ticks"></g>
+                  <g id="ookla-needle" transform="rotate(-135 150 135)">
+                    <polygon points="147,135 150,42 153,135" fill="#f1f5f9"/>
+                    <circle cx="150" cy="135" r="7" fill="#22d3ee" stroke="#080c14" stroke-width="2.5"/>
+                  </g>
+                </svg>
+                <div class="gauge-readout">
+                  <span id="st-stage-label" class="st-stage">READY</span>
+                  <strong id="st-live-mbps" class="st-big">0.00</strong>
+                  <span class="st-unit">Mbps</span>
+                </div>
+              </div>
+              <div class="st-mini-wave">
+                <svg viewBox="0 0 260 38" preserveAspectRatio="none" aria-hidden="true">
+                  <path id="st-wave-path" d="" fill="none" stroke="#22d3ee" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+                </svg>
+              </div>
+              <div class="progress-bar-wrap" aria-hidden="true">
+                <div id="st-progress-fill" class="progress-bar-fill" style="width: 0%"></div>
+              </div>
+            </div>
+
+            <div class="st-stats-grid">
+              <div class="st-box card">
+                <span>Ping</span>
+                <strong id="st-ping">-- ms</strong>
+              </div>
+              <div class="st-box card">
+                <span>Jitter</span>
+                <strong id="st-jitter">-- ms</strong>
+              </div>
+              <div class="st-box card">
+                <span>Download</span>
+                <strong id="st-download" class="dl-color">-- Mbps</strong>
+              </div>
+              <div class="st-box card">
+                <span>Upload</span>
+                <strong id="st-upload" class="ul-color">-- Mbps</strong>
+              </div>
+              <div class="st-box card st-wide">
+                <span>Server / Network Path</span>
+                <strong id="st-exit-info">Press GO to measure speed, ping &amp; ISP / exit IP</strong>
+              </div>
+            </div>
+          </div>
+
+          <div class="card table-card">
+            <table>
+              <caption>Recent Speed Test History</caption>
+              <thead>
+                <tr>
+                  <th scope="col">Time</th>
+                  <th scope="col">Path / Profile</th>
+                  <th scope="col">Ping</th>
+                  <th scope="col">Jitter</th>
+                  <th scope="col">Download</th>
+                  <th scope="col">Upload</th>
+                  <th scope="col">Exit IP / Country</th>
+                </tr>
+              </thead>
+              <tbody id="st-history-body">
+                <tr><td colspan="7" class="empty-cell">No speed tests recorded yet.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <!-- VIEW 4: MONITOR & LOGS -->
+        <section id="view-monitor" class="view" aria-labelledby="monitor-title" hidden>
+          <div class="view-header">
+            <div>
+              <h1 id="monitor-title">Live Connections &amp; Logs</h1>
+              <p class="view-desc">Inspect active network flows, test website reachability, and view engine logs.</p>
+            </div>
+            <div class="action-bar">
+              <button id="btn-refresh-logs" type="button" class="btn-secondary">Refresh</button>
+            </div>
+          </div>
+
+          <div class="card site-check-bar">
+            <div class="site-check-left">
+              <label for="site-check-input">Test Website Reachability &amp; Speed</label>
+              <div class="inline-select-row">
+                <input id="site-check-input" type="text" class="input-control" value="online-fix.me" placeholder="e.g. online-fix.me" autocorrect="off" autocapitalize="none" spellcheck="false">
+                <button id="btn-check-site" type="button" class="btn-primary">Test Site</button>
+              </div>
+            </div>
+            <div id="site-check-result" class="site-check-result">Enter a domain (e.g. online-fix.me) and click Test Site to verify access &amp; latency.</div>
+          </div>
+
+          <div class="card table-card">
+            <table>
+              <caption>Active Tunnel Connections (<span id="conn-table-count">0</span>)</caption>
+              <thead>
+                <tr>
+                  <th scope="col">App / Process</th>
+                  <th scope="col">Proto</th>
+                  <th scope="col">Destination</th>
+                  <th scope="col">Down</th>
+                  <th scope="col">Up</th>
+                </tr>
+              </thead>
+              <tbody id="active-conns-body">
+                <tr><td colspan="5" class="empty-cell">Connect VPN to inspect live system traffic.</td></tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div class="logs-grid">
+            <div class="card log-box">
+              <div class="log-head">
+                <h2>Guardian &amp; App Log</h2>
+                <button id="btn-copy-logs" type="button" class="btn-secondary btn-sm">Copy</button>
+              </div>
+              <pre id="app-log-pre" class="log-pre"></pre>
+            </div>
+            <div class="card log-box">
+              <div class="log-head">
+                <h2>sing-box Core Log</h2>
+              </div>
+              <pre id="core-log-pre" class="log-pre"></pre>
+            </div>
+          </div>
+        </section>
+
+        <!-- VIEW 5: SETTINGS -->
+        <section id="view-settings" class="view" aria-labelledby="settings-title" hidden>
+          <div class="view-header">
+            <div>
+              <h1 id="settings-title">Network, Optimization &amp; Tray Settings</h1>
+              <p class="view-desc">Configure system routing, website rules, updates, and background tray behavior.</p>
+            </div>
+            <button id="btn-save-settings" type="button" class="btn-primary">Save Settings</button>
+          </div>
+
+          <form id="settings-form" class="settings-grid">
+            <fieldset class="card settings-card">
+              <legend>Network &amp; Routing Engine</legend>
+
+              <div class="field-group">
+                <label for="set-routing-mode">Routing Mode</label>
+                <select id="set-routing-mode" class="input-control">
+                  <option value="tun">Full-System Shield (All Apps, Steam &amp; Browsers — Recommended)</option>
+                  <option value="system_proxy">System Proxy (Browsers Only)</option>
+                </select>
+              </div>
+
+              <div class="field-group">
+                <label for="set-tun-stack">Network Stack</label>
+                <select id="set-tun-stack" class="input-control">
+                  <option value="mixed">Mixed (Recommended — Instant Full Speed)</option>
+                  <option value="system">System (Lowest Overhead)</option>
+                  <option value="gvisor">gVisor (Maximum Compatibility)</option>
+                </select>
+              </div>
+
+              <div class="field-group">
+                <label for="set-mtu">Packet Size (MTU)</label>
+                <select id="set-mtu" class="input-control">
+                  <option value="4096">4096 — Auto Jumbo (Recommended — Instant Full Speed Download &amp; Upload)</option>
+                  <option value="9000">9000 — Max Jumbo (Extreme Steam / IDM Throughput)</option>
+                  <option value="1500">1500 — Standard</option>
+                  <option value="1280">1280 — Strict Compatibility</option>
+                </select>
+              </div>
+
+              <label class="switch-row" for="set-strict-route">
+                <span><strong>Strict System Routing</strong><small>Optional OS route lock (leave OFF when Kill Switch is active for maximum speed)</small></span>
+                <input id="set-strict-route" type="checkbox" switch>
+              </label>
+
+              <label class="switch-row" for="set-fullcone-nat">
+                <span><strong>Full-Cone Gaming UDP</strong><small>Smooth multiplayer, voice &amp; store networking</small></span>
+                <input id="set-fullcone-nat" type="checkbox" switch>
+              </label>
+
+              <label class="switch-row" for="set-block-ipv6">
+                <span><strong>Block IPv6 Leaks</strong><small>Drops IPv6 outside VPN so ISP IPv6 never leaks</small></span>
+                <input id="set-block-ipv6" type="checkbox" switch>
+              </label>
+            </fieldset>
+
+            <fieldset class="card settings-card">
+              <legend>Zero-Leak Protection &amp; Stability</legend>
+
+              <label class="switch-row" for="set-kill-switch">
+                <span><strong>Zero-Leak Kill Switch</strong><small>Blocks direct internet if connection drops</small></span>
+                <input id="set-kill-switch" type="checkbox" switch>
+              </label>
+
+              <label class="switch-row" for="set-auto-reconnect">
+                <span><strong>Auto-Reconnect Watchdog</strong><small>Keeps VPN connected until manually turned off</small></span>
+                <input id="set-auto-reconnect" type="checkbox" switch>
+              </label>
+
+              <label class="switch-row" for="set-dns-shield">
+                <span><strong>DNS Leak Shield</strong><small>Routes all DNS queries safely inside the VPN</small></span>
+                <input id="set-dns-shield" type="checkbox" switch>
+              </label>
+
+              <div class="field-group">
+                <label for="set-dns-preset">Remote DNS Provider</label>
+                <select id="set-dns-preset" class="input-control">
+                  <option value="cloudflare">Cloudflare (1.1.1.1 Fast TCP — Unfiltered &amp; Lowest Ping)</option>
+                  <option value="cloudflare_doh">Cloudflare DoH (1.1.1.1 HTTPS)</option>
+                  <option value="google">Google (8.8.8.8 Fast TCP)</option>
+                  <option value="quad9">Quad9 (9.9.9.9 DoH)</option>
+                  <option value="adguard">AdGuard DNS (Ad-blocking DoH)</option>
+                  <option value="custom">Custom DNS IP / DoH</option>
+                </select>
+              </div>
+
+              <div class="field-group" id="custom-dns-wrap">
+                <label for="set-custom-dns">Custom DNS Server</label>
+                <input id="set-custom-dns" type="text" class="input-control" placeholder="1.1.1.1 or https://dns.google/dns-query" autocorrect="off" autocapitalize="none" spellcheck="false">
+              </div>
+
+              <label class="switch-row" for="set-optimize-quic">
+                <span><strong>Optimize Cloudflare / Web Speed (Block Browser QUIC)</strong><small>Forces fast HTTP/2 TCP on sites like online-fix.me while keeping game UDP open</small></span>
+                <input id="set-optimize-quic" type="checkbox" switch>
+              </label>
+
+              <label class="switch-row" for="set-auto-sni-insecure">
+                <span><strong>Auto-Allow SNI Cert Mismatch</strong><small>Automatically allows spoofed SNI configs (like fast.com on VPS cert) to connect</small></span>
+                <input id="set-auto-sni-insecure" type="checkbox" switch>
+              </label>
+
+              <label class="switch-row" for="set-tls-fragment">
+                <span><strong>TLS Handshake Fragmentation</strong><small>Splits TLS ClientHello to bypass middlebox SNI throttling</small></span>
+                <input id="set-tls-fragment" type="checkbox" switch>
+              </label>
+
+              <label class="switch-row" for="set-mux">
+                <span><strong>H2Mux Multiplexing</strong><small>Leave OFF for lowest gaming ping; turn ON for high-latency networks</small></span>
+                <input id="set-mux" type="checkbox" switch>
+              </label>
+            </fieldset>
+
+            <fieldset class="card settings-card settings-full">
+              <legend>Site Unblock &amp; Speed Rules (e.g. online-fix.me)</legend>
+              <div class="settings-split">
+                <div class="field-group">
+                  <label for="set-priority-domains">Priority Unblocked VPN Domains (Press Enter for a new line — Unfiltered 1.1.1.1 + Fast HTTP/2)</label>
+                  <textarea id="set-priority-domains" rows="4" class="input-control mono" placeholder="online-fix.me&#10;steampowered.com" spellcheck="false"></textarea>
+                </div>
+                <div class="field-group">
+                  <label for="set-bypass-domains">Optional Direct Split-Tunnel Domains (Press Enter for a new line — Leave empty for 0 normal data)</label>
+                  <textarea id="set-bypass-domains" rows="4" class="input-control mono" placeholder="Leave empty unless bypassing specific local sites" spellcheck="false"></textarea>
+                </div>
+              </div>
+              <div class="action-bar" style="margin-top: 10px; justify-content: flex-end;">
+                <button id="btn-save-rules" type="button" class="btn-primary">Save &amp; Apply Rules</button>
+              </div>
+            </fieldset>
+
+            <fieldset class="card settings-card settings-full">
+              <legend>App &amp; Core Updates (Update Installed Copy)</legend>
+              <div class="settings-split">
+                <div class="settings-col">
+                  <div class="field-group">
+                    <label for="set-installer-dir">Local Installer Update Folder</label>
+                    <input id="set-installer-dir" type="text" class="input-control mono" placeholder="C:\Users\ZYROX\Music\VortexVPN Installer" autocorrect="off" autocapitalize="none" spellcheck="false">
+                  </div>
+                  <div class="field-group">
+                    <label for="set-update-manifest">Remote Update Manifest JSON URL (Optional)</label>
+                    <input id="set-update-manifest" type="url" class="input-control" placeholder="https://example.com/vortexvpn-update.json" autocorrect="off" autocapitalize="none" spellcheck="false">
+                  </div>
+                </div>
+                <div class="settings-col">
+                  <div id="update-status-box" class="site-check-result">App v1.0.6 • Click Check for Updates to scan local installer &amp; core engine.</div>
+                  <div class="action-bar">
+                    <button id="btn-check-updates" type="button" class="btn-secondary">Check for Updates</button>
+                    <button id="btn-apply-app-update" type="button" class="btn-primary" hidden>Install App Update</button>
+                    <button id="btn-update-core" type="button" class="btn-secondary" hidden>Update sing-box Core</button>
+                  </div>
+                </div>
+              </div>
+            </fieldset>
+
+            <fieldset class="card settings-card settings-full">
+              <legend>Background Tray, Low-RAM Mode &amp; Portable Recovery</legend>
+              <div class="settings-split">
+                <div class="settings-col">
+                  <label class="switch-row" for="set-min-tray">
+                    <span><strong>Minimize to System Tray on Close</strong><small>Keeps VPN connected quietly in background</small></span>
+                    <input id="set-min-tray" type="checkbox" switch>
+                  </label>
+                  <label class="switch-row" for="set-trim-ram">
+                    <span><strong>Trim Working Set RAM on Minimize</strong><small>Releases unused memory pages while running in tray</small></span>
+                    <input id="set-trim-ram" type="checkbox" switch>
+                  </label>
+                </div>
+                <div class="settings-col">
+                  <div class="diag-paths">
+                    <div><span>Portable Root:</span> <code id="diag-root">-</code></div>
+                    <div><span>Data Folder:</span> <code id="diag-data">-</code></div>
+                    <div><span>Core Binary:</span> <code id="diag-core">-</code></div>
+                  </div>
+                  <div class="recovery-actions">
+                    <button id="btn-emergency-reset" type="button" class="btn-danger">Emergency Reset Network &amp; Firewall</button>
+                  </div>
+                </div>
+              </div>
+            </fieldset>
+          </form>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- MODAL 1: IMPORT CONFIGS -->
+  <dialog id="dlg-import" aria-labelledby="dlg-import-title" closedby="any">
+    <form id="form-import" method="dialog" class="modal-form">
+      <div class="modal-head">
+        <h1 id="dlg-import-title">Import VPN Configs</h1>
+        <button type="button" class="icon-close" data-close-dialog="dlg-import" aria-label="Close dialog">&times;</button>
+      </div>
+      <div class="field-group">
+        <label for="imp-group">Group / Label (Optional)</label>
+        <input id="imp-group" type="text" class="input-control" placeholder="e.g. SG Gaming, Dialog Zero, My VPS" autocorrect="off">
+      </div>
+      <div class="field-group">
+        <label for="imp-text">Paste URI(s), WireGuard .conf, Base64 Subscription, or sing-box JSON</label>
+        <textarea id="imp-text" rows="7" class="input-control mono" placeholder="vless://...&#10;vmess://...&#10;trojan://...&#10;hysteria2://...&#10;[Interface] ..." required spellcheck="false"></textarea>
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn-secondary" data-close-dialog="dlg-import">Cancel</button>
+        <button type="submit" class="btn-primary">Import Configs</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- MODAL 2: IMPORT SUBSCRIPTION URL -->
+  <dialog id="dlg-sub" aria-labelledby="dlg-sub-title" closedby="any">
+    <form id="form-sub" method="dialog" class="modal-form">
+      <div class="modal-head">
+        <h1 id="dlg-sub-title">Import Subscription URL</h1>
+        <button type="button" class="icon-close" data-close-dialog="dlg-sub" aria-label="Close dialog">&times;</button>
+      </div>
+      <div class="field-group">
+        <label for="sub-url">Subscription Link</label>
+        <input id="sub-url" type="url" class="input-control" placeholder="https://example.com/sub/..." required autocorrect="off" autocapitalize="none" spellcheck="false">
+      </div>
+      <div class="field-group">
+        <label for="sub-group">Subscription Name</label>
+        <input id="sub-group" type="text" class="input-control" placeholder="My Subscription">
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn-secondary" data-close-dialog="dlg-sub">Cancel</button>
+        <button type="submit" class="btn-primary">Fetch &amp; Import</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- MODAL 3: NETMOD-STYLE CONFIG TUNE / EDIT -->
+  <dialog id="dlg-edit" aria-labelledby="dlg-edit-title" closedby="closerequest">
+    <form id="form-edit" method="dialog" class="modal-form">
+      <div class="modal-head">
+        <h1 id="dlg-edit-title">Tune Config (SNI / Host / Transport)</h1>
+        <button type="button" class="icon-close" data-close-dialog="dlg-edit" aria-label="Close dialog">&times;</button>
+      </div>
+      <input type="hidden" id="edit-id">
+      <div class="edit-grid">
+        <div class="field-group span-2">
+          <label for="edit-name">Profile Name</label>
+          <input id="edit-name" type="text" class="input-control" required>
+        </div>
+        <div class="field-group">
+          <label for="edit-server">Server IP / Host</label>
+          <input id="edit-server" type="text" class="input-control" required autocorrect="off" autocapitalize="none" spellcheck="false">
+        </div>
+        <div class="field-group">
+          <label for="edit-port">Port</label>
+          <input id="edit-port" type="text" inputmode="numeric" pattern="\d{1,5}" class="input-control" required>
+        </div>
+        <div class="field-group">
+          <label for="edit-sni">SNI / ServerName</label>
+          <input id="edit-sni" type="text" class="input-control" placeholder="e.g. zoom.us" autocorrect="off" autocapitalize="none" spellcheck="false">
+        </div>
+        <div class="field-group">
+          <label for="edit-host">WS / HTTP Host Header</label>
+          <input id="edit-host" type="text" class="input-control" placeholder="Optional Host header" autocorrect="off" autocapitalize="none" spellcheck="false">
+        </div>
+        <div class="field-group">
+          <label for="edit-transport">Transport</label>
+          <select id="edit-transport" class="input-control">
+            <option value="tcp">TCP (Raw)</option>
+            <option value="ws">WebSocket (ws)</option>
+            <option value="httpupgrade">HTTPUpgrade</option>
+            <option value="grpc">gRPC</option>
+            <option value="http">HTTP/2</option>
+          </select>
+        </div>
+        <div class="field-group">
+          <label for="edit-path">Path / ServiceName</label>
+          <input id="edit-path" type="text" class="input-control" placeholder="/" autocorrect="off" autocapitalize="none" spellcheck="false">
+        </div>
+        <div class="field-group">
+          <label for="edit-fp">uTLS Fingerprint</label>
+          <select id="edit-fp" class="input-control">
+            <option value="chrome">Chrome</option>
+            <option value="firefox">Firefox</option>
+            <option value="safari">Safari</option>
+            <option value="randomized">Randomized</option>
+            <option value="none">None / Disabled</option>
+          </select>
+        </div>
+        <div class="field-group align-end">
+          <label class="switch-row compact-switch" for="edit-insecure">
+            <span>Allow Insecure TLS</span>
+            <input id="edit-insecure" type="checkbox" switch>
+          </label>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn-secondary" data-close-dialog="dlg-edit">Cancel</button>
+        <button type="submit" class="btn-primary">Save Config</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- MODAL 4: CONFIRM DELETE -->
+  <dialog id="dlg-confirm-delete" aria-labelledby="dlg-del-title" closedby="any">
+    <form method="dialog" class="modal-form modal-compact">
+      <h1 id="dlg-del-title">Delete Config Profile?</h1>
+      <p id="dlg-del-msg" class="modal-desc">This will remove the selected config from your local profiles.</p>
+      <div class="modal-foot">
+        <button type="submit" value="cancel" class="btn-secondary" autofocus>Cancel</button>
+        <button type="submit" value="delete" class="btn-danger">Delete</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Toast Live Region -->
+  <div id="toast-container" class="toast-stack" role="status" aria-live="polite" aria-atomic="true"></div>
+
+  <script src="app.js"></script>
+</body>
+</html>

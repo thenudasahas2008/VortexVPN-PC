@@ -1,0 +1,328 @@
+use crate::models::UpdateCheckResult;
+use crate::storage::PortablePaths;
+use crate::windows_net;
+use serde_json::Value;
+use std::fs;
+use std::os::windows::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Duration;
+
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+pub fn parse_semver_tuple(raw: &str) -> (u32, u32, u32) {
+    let cleaned = raw
+        .trim()
+        .trim_start_matches(['v', 'V'])
+        .split(['-', ' ', '+'])
+        .next()
+        .unwrap_or("");
+    let mut parts = cleaned.split('.').filter_map(|p| p.parse::<u32>().ok());
+    (
+        parts.next().unwrap_or(0),
+        parts.next().unwrap_or(0),
+        parts.next().unwrap_or(0),
+    )
+}
+
+pub fn is_newer_version(candidate: &str, current: &str) -> bool {
+    parse_semver_tuple(candidate) > parse_semver_tuple(current)
+}
+
+fn read_exe_version(path: &Path) -> Option<String> {
+    let p_esc = path.to_string_lossy().replace('\'', "''");
+    let cmd = format!(
+        "(Get-Item -LiteralPath '{p_esc}').VersionInfo.ProductVersion"
+    );
+    let out = Command::new("powershell")
+        .args(["-NoProfile", "-Command", &cmd])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let ver = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if ver.is_empty() {
+        // Fallback: extract digits from filename like VortexVPN-Setup-1.0.1.exe
+        let fname = path.file_name()?.to_string_lossy();
+        fname
+            .split(['-', '_'])
+            .find(|seg| seg.chars().next().is_some_and(|c| c.is_ascii_digit()))
+            .map(|s| s.trim_end_matches(".exe").to_string())
+    } else {
+        Some(ver)
+    }
+}
+
+fn find_best_local_installer(dir_str: &str) -> Option<(PathBuf, String)> {
+    let dir = PathBuf::from(dir_str.trim());
+    if !dir.is_dir() {
+        return None;
+    }
+    let mut best: Option<(PathBuf, String)> = None;
+    let Ok(entries) = fs::read_dir(&dir) else {
+        return None;
+    };
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if !p.is_file() {
+            continue;
+        }
+        let name = p
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("")
+            .to_lowercase();
+        if name.starts_with("vortexvpn-setup") && name.ends_with(".exe") {
+            let ver = read_exe_version(&p).unwrap_or_else(|| "0.0.0".into());
+            match &best {
+                None => best = Some((p, ver)),
+                Some((_, b_ver)) if is_newer_version(&ver, b_ver) => best = Some((p, ver)),
+                _ => {}
+            }
+        }
+    }
+    best
+}
+
+pub async fn check_updates(
+    local_dir: &str,
+    manifest_url: &str,
+    current_core_version: &str,
+) -> UpdateCheckResult {
+    let app_version = env!("CARGO_PKG_VERSION").to_string();
+    let local_found = find_best_local_installer(local_dir);
+    let (local_installer_path, local_installer_version, local_update_available) = match local_found {
+        Some((p, ver)) => {
+            let newer = is_newer_version(&ver, &app_version);
+            (
+                Some(p.to_string_lossy().to_string()),
+                Some(ver),
+                newer,
+            )
+        }
+        None => (None, None, false),
+    };
+
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(6))
+        .user_agent("VortexVPN-Updater/1.0")
+        .build()
+        .unwrap_or_default();
+
+    // Optional remote app manifest JSON: { "version": "1.0.2", "url": "https://.../VortexVPN-Setup-1.0.2.exe" }
+    let mut remote_app_version = None;
+    let mut remote_app_url = None;
+    let mut remote_app_available = false;
+    let m_url = if manifest_url.trim().is_empty() {
+        "https://api.github.com/repos/thenudasahas2008/VortexVPN/releases/latest"
+    } else {
+        manifest_url.trim()
+    };
+    if m_url.starts_with("http://") || m_url.starts_with("https://") {
+        if let Ok(resp) = client.get(m_url).send().await {
+            if let Ok(v) = resp.json::<Value>().await {
+                let asset_dl = v["assets"]
+                    .as_array()
+                    .and_then(|arr| {
+                        arr.iter().find_map(|a| {
+                            let n = a["name"].as_str()?;
+                            if n.starts_with("VortexVPN-Setup-") && n.ends_with(".exe") {
+                                a["browser_download_url"].as_str().map(|s| s.to_string())
+                            } else {
+                                None
+                            }
+                        })
+                    });
+                if let (Some(ver), Some(dl)) = (
+                    v["version"].as_str().or_else(|| v["tag_name"].as_str()),
+                    v["url"]
+                        .as_str()
+                        .or_else(|| v["download_url"].as_str())
+                        .or(asset_dl.as_deref()),
+                ) {
+                    remote_app_available = is_newer_version(ver, &app_version);
+                    remote_app_version = Some(ver.trim_start_matches(['v', 'V']).to_string());
+                    remote_app_url = Some(dl.to_string());
+                }
+            }
+        }
+    }
+
+    // Check latest official sing-box release
+    let mut latest_core_version = None;
+    let mut latest_core_url = None;
+    let mut core_update_available = false;
+    let cur_core_num = current_core_version
+        .split_whitespace()
+        .find(|tok| tok.chars().next().is_some_and(|c| c.is_ascii_digit()))
+        .unwrap_or(current_core_version);
+
+    if let Ok(resp) = client
+        .get("https://api.github.com/repos/SagerNet/sing-box/releases/latest")
+        .send()
+        .await
+    {
+        if let Ok(v) = resp.json::<Value>().await {
+            if let Some(tag) = v["tag_name"].as_str() {
+                let clean_tag = tag.trim_start_matches(['v', 'V']).to_string();
+                let asset_url = v["assets"]
+                    .as_array()
+                    .and_then(|arr| {
+                        arr.iter().find_map(|a| {
+                            let n = a["name"].as_str()?;
+                            if n.ends_with("windows-amd64.zip") {
+                                a["browser_download_url"].as_str().map(|s| s.to_string())
+                            } else {
+                                None
+                            }
+                        })
+                    });
+                core_update_available = is_newer_version(&clean_tag, cur_core_num);
+                latest_core_version = Some(clean_tag);
+                latest_core_url = asset_url;
+            }
+        }
+    }
+
+    UpdateCheckResult {
+        app_version,
+        core_version: cur_core_num.to_string(),
+        local_installer_path,
+        local_installer_version,
+        local_update_available,
+        remote_app_version,
+        remote_app_url,
+        remote_app_available,
+        latest_core_version,
+        latest_core_url,
+        core_update_available,
+    }
+}
+
+pub async fn download_remote_installer(url: &str, dest_dir: &str) -> Result<String, String> {
+    if !(url.starts_with("http://") || url.starts_with("https://")) {
+        return Err("Invalid installer download URL".into());
+    }
+    let dir = PathBuf::from(dest_dir.trim());
+    fs::create_dir_all(&dir).map_err(|e| format!("Failed creating installer dir: {e}"))?;
+    let out_path = dir.join("VortexVPN-Setup-Update.exe");
+
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(120))
+        .user_agent("VortexVPN-Updater/1.0")
+        .build()
+        .map_err(|e| format!("HTTP error: {e}"))?;
+    let resp = client
+        .get(url)
+        .send()
+        .await
+        .map_err(|e| format!("Download failed: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("Download failed with HTTP {}", resp.status()));
+    }
+    let bytes = resp.bytes().await.map_err(|e| format!("Read error: {e}"))?;
+    if bytes.len() < 1024 || &bytes[..2] != b"MZ" {
+        return Err("Downloaded file is not a valid Windows executable".into());
+    }
+    fs::write(&out_path, &bytes).map_err(|e| format!("Write error: {e}"))?;
+    Ok(out_path.to_string_lossy().to_string())
+}
+
+pub async fn download_and_install_core(url: &str) -> Result<String, String> {
+    let paths = PortablePaths::get();
+    if paths
+        .root_dir
+        .to_string_lossy()
+        .to_lowercase()
+        .contains("\\program files")
+        && !windows_net::is_elevated()
+    {
+        return Err("Run VortexVPN as Administrator to update core inside Program Files".into());
+    }
+
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(120))
+        .user_agent("VortexVPN-Updater/1.0")
+        .build()
+        .map_err(|e| format!("HTTP error: {e}"))?;
+    let resp = client
+        .get(url)
+        .send()
+        .await
+        .map_err(|e| format!("Core download failed: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("Core download HTTP {}", resp.status()));
+    }
+    let bytes = resp.bytes().await.map_err(|e| format!("Read error: {e}"))?;
+
+    let zip_path = paths.data_dir.join("_core_update.zip");
+    let tmp_dir = paths.data_dir.join("_core_tmp");
+    let _ = fs::remove_dir_all(&tmp_dir);
+    fs::write(&zip_path, &bytes).map_err(|e| format!("Failed saving core archive: {e}"))?;
+
+    // Release any lingering sing-box.exe file lock before replacing binary
+    let _ = Command::new("taskkill.exe")
+        .args(["/F", "/IM", "sing-box.exe"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output();
+    std::thread::sleep(Duration::from_millis(450));
+
+    let old_backup = paths.sing_box_exe.with_extension("exe.old");
+    let _ = fs::remove_file(&old_backup);
+    if paths.sing_box_exe.exists() {
+        let _ = fs::rename(&paths.sing_box_exe, &old_backup);
+    }
+
+    let zip_esc = zip_path.to_string_lossy().replace('\'', "''");
+    let tmp_esc = tmp_dir.to_string_lossy().replace('\'', "''");
+    let dst_esc = paths.sing_box_exe.to_string_lossy().replace('\'', "''");
+    let ps = format!(
+        "Expand-Archive -LiteralPath '{zip_esc}' -DestinationPath '{tmp_esc}' -Force; \
+         $exe = Get-ChildItem -LiteralPath '{tmp_esc}' -Recurse -Filter 'sing-box.exe' | Select-Object -First 1; \
+         if (-not $exe) {{ throw 'sing-box.exe missing in archive' }}; \
+         Copy-Item -LiteralPath $exe.FullName -Destination '{dst_esc}' -Force"
+    );
+
+    let out = Command::new("powershell")
+        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &ps])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map_err(|e| format!("Extract error: {e}"))?;
+
+    let _ = fs::remove_file(&zip_path);
+    let _ = fs::remove_dir_all(&tmp_dir);
+    let _ = fs::remove_file(&old_backup);
+
+    if !out.status.success() {
+        return Err(format!(
+            "Failed updating sing-box.exe: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+
+    let ver_out = Command::new(&paths.sing_box_exe)
+        .arg("version")
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .ok()
+        .and_then(|o| String::from_utf8(o.stdout).ok())
+        .and_then(|s| s.lines().next().map(|l| l.trim().to_string()))
+        .unwrap_or_else(|| "Updated".into());
+
+    Ok(format!("Core updated successfully: {ver_out}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compares_semver_cleanly() {
+        assert!(is_newer_version("1.0.1", "1.0.0"));
+        assert!(is_newer_version("v1.15.0", "sing-box version 1.14.11"));
+        assert!(!is_newer_version("1.0.1", "1.0.1"));
+        assert!(!is_newer_version("1.14.10", "1.14.11"));
+    }
+}
