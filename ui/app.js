@@ -958,7 +958,9 @@ async function init() {
 
       if (showPopupIfAvailable && newerVer) {
         $("dlg-upd-summary").textContent = `VortexVPN v${newerVer} is available (currently v${u.app_version}). Install now and relaunch automatically?`;
-        $("dlg-upd-notes").textContent = u.release_notes || "Includes latest speed, stability, and UI improvements.";
+        renderFormattedReleaseNotes($("dlg-upd-notes"), u.release_notes || "Includes latest speed, stability, and UI improvements.");
+        showModalUpdateError(null);
+        hideUpdateProgress();
         const dlg = $("dlg-update-available");
         if (dlg && !dlg.open) dlg.showModal();
       }
@@ -983,6 +985,56 @@ async function init() {
       if ((a[i] || 0) !== (b[i] || 0)) return (a[i] || 0) > (b[i] || 0);
     }
     return true;
+  }
+
+  function renderFormattedReleaseNotes(container, rawText) {
+    if (!container) return;
+    container.textContent = "";
+    const lines = String(rawText || "")
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+    if (!lines.length) {
+      container.hidden = true;
+      return;
+    }
+    container.hidden = false;
+    lines.forEach((rawLine) => {
+      const clean = rawLine.replace(/\*\*/g, "").replace(/`/g, "");
+      if (clean.startsWith("#")) {
+        const heading = document.createElement("div");
+        heading.className = "upd-note-heading";
+        heading.textContent = clean.replace(/^#+\s*/, "");
+        container.appendChild(heading);
+      } else if (clean.startsWith("- ") || clean.startsWith("* ")) {
+        const row = document.createElement("div");
+        row.className = "upd-note-item";
+        const dot = document.createElement("span");
+        dot.className = "upd-note-dot";
+        dot.textContent = "•";
+        const txt = document.createElement("span");
+        txt.textContent = clean.slice(2).trim();
+        row.appendChild(dot);
+        row.appendChild(txt);
+        container.appendChild(row);
+      } else {
+        const p = document.createElement("div");
+        p.textContent = clean;
+        container.appendChild(p);
+      }
+    });
+  }
+
+  function showModalUpdateError(msg) {
+    const errBox = $("upd-modal-error");
+    if (!errBox) return;
+    if (!msg) {
+      errBox.hidden = true;
+      errBox.textContent = "";
+    } else {
+      errBox.hidden = false;
+      errBox.textContent = msg;
+    }
   }
 
   function renderUpdateProgress(p) {
@@ -1026,6 +1078,7 @@ async function init() {
     if (!lastUpdateInfo) return;
     const popBtn = $("btn-popup-install-update");
     const appBtn = $("btn-apply-app-update");
+    showModalUpdateError(null);
     if (popBtn) { popBtn.disabled = true; popBtn.textContent = "Downloading & Installing..."; }
     if (appBtn) { appBtn.disabled = true; appBtn.textContent = "Downloading & Installing..."; }
     try {
@@ -1049,7 +1102,13 @@ async function init() {
       }
     } catch (err) {
       hideUpdateProgress();
-      showToast(String(err), "err");
+      const errMsg = String(err);
+      const dlg = $("dlg-update-available");
+      if (dlg && dlg.open) {
+        showModalUpdateError(errMsg);
+      } else {
+        showToast(errMsg, "err");
+      }
       if (popBtn) { popBtn.disabled = false; popBtn.textContent = "Install Update Now"; }
       if (appBtn) { appBtn.disabled = false; appBtn.textContent = "Install App Update"; }
     }

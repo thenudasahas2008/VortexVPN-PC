@@ -1427,3 +1427,48 @@ dialog::backdrop {
   color: var(--text-muted);
   font-variant-numeric: tabular-nums;
 }
+.upd-notes-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  max-height: 185px;
+  overflow: auto;
+  border-radius: 10px;
+  background: #070b12;
+  border: 1px solid var(--border-subtle);
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--text-secondary);
+}
+.upd-notes-box[hidden] {
+  display: none;
+}
+.upd-note-heading {
+  font-weight: 700;
+  color: var(--accent-cyan);
+  font-size: 12.5px;
+}
+.upd-note-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  color: var(--text-secondary);
+}
+.upd-note-dot {
+  color: var(--accent-emerald);
+  font-weight: 700;
+  flex-shrink: 0;
+}
+.upd-error-box {
+  padding: 9px 12px;
+  border-radius: 9px;
+  background: rgba(244, 63, 94, 0.14);
+  border: 1px solid rgba(244, 63, 94, 0.55);
+  color: #fecdd3;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.upd-error-box[hidden] {
+  display: none;
+}

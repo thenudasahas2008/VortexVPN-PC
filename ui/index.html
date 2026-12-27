@@ -20,7 +20,7 @@
         </div>
         <div class="brand-text" data-tauri-drag-region>
           <span class="brand-name">VortexVPN</span>
-          <span class="brand-tag">v1.0.14</span>
+          <span class="brand-tag">v1.0.15</span>
         </div>
       </div>
 
@@ -620,7 +620,7 @@
                   </div>
                 </div>
                 <div class="settings-col">
-                  <div id="update-status-box" class="site-check-result">App v1.0.14 • Auto-checks GitHub Releases &amp; local installer folder.</div>
+                  <div id="update-status-box" class="site-check-result">App v1.0.15 • Auto-checks GitHub Releases &amp; local installer folder.</div>
                   <div id="upd-settings-progress" class="upd-progress-card" hidden>
                     <div class="upd-progress-head">
                       <span class="upd-progress-stage"><span class="upd-spinner" aria-hidden="true"></span><span id="upd-set-label">Preparing update...</span></span>
@@ -802,7 +802,8 @@
         <button type="button" class="icon-close" data-close-dialog="dlg-update-available" aria-label="Close dialog">&times;</button>
       </div>
       <p id="dlg-upd-summary" class="modal-desc">A newer version is ready to download and install.</p>
-      <pre id="dlg-upd-notes" class="log-pre" style="max-height: 160px; margin: 0 0 12px;"></pre>
+      <div id="dlg-upd-notes" class="upd-notes-box"></div>
+      <div id="upd-modal-error" class="upd-error-box" hidden></div>
       <div id="upd-modal-progress" class="upd-progress-card" hidden>
         <div class="upd-progress-head">
           <span class="upd-progress-stage"><span class="upd-spinner" aria-hidden="true"></span><span id="upd-dlg-label">Connecting to GitHub...</span></span>
