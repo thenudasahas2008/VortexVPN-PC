@@ -34,6 +34,8 @@ pub struct CoreState {
     active_profile: RwLock<Option<VpnProfile>>,
     child: Mutex<Option<Child>>,
     clash_secret: String,
+    active_mixed_port: RwLock<u16>,
+    active_clash_port: RwLock<u16>,
     session_generation: Mutex<u64>,
     http_client: reqwest::Client,
     last_ws_traffic_at: Mutex<Option<Instant>>,
@@ -60,6 +62,8 @@ impl CoreState {
             .build()
             .unwrap_or_default();
 
+        let initial_mixed = settings.mixed_port;
+        let initial_clash = settings.clash_api_port;
         Self {
             settings: RwLock::new(settings),
             profiles: RwLock::new(profiles),
@@ -70,6 +74,8 @@ impl CoreState {
             active_profile: RwLock::new(None),
             child: Mutex::new(None),
             clash_secret: Uuid::new_v4().to_string(),
+            active_mixed_port: RwLock::new(initial_mixed),
+            active_clash_port: RwLock::new(initial_clash),
             session_generation: Mutex::new(0),
             http_client,
             last_ws_traffic_at: Mutex::new(None),
@@ -79,6 +85,10 @@ impl CoreState {
             cur_core_down: Mutex::new(0),
             cur_core_up: Mutex::new(0),
         }
+    }
+
+    pub async fn active_mixed_port(&self) -> u16 {
+        *self.active_mixed_port.read().await
     }
 
     pub async fn push_log(&self, app: Option<&AppHandle>, msg: impl Into<String>) {
@@ -182,7 +192,8 @@ impl CoreState {
         if let Err(err) = self.spawn_tunnel(&app, &profile, &settings).await {
             *self.desired_connected.write().await = false;
             windows_net::clear_kill_switch();
-            let _ = windows_net::set_system_proxy(false, settings.mixed_port);
+            let active_mixed = self.active_mixed_port().await;
+            let _ = windows_net::set_system_proxy(false, active_mixed);
             {
                 let mut t = self.telemetry.write().await;
                 t.phase = ConnectionPhase::Disconnected;
@@ -236,11 +247,34 @@ impl CoreState {
                 .await;
         }
 
+        // Clean up any orphan VortexVPN sing-box.exe BEFORE probing free ports
+        let core_exe_clone = paths.sing_box_exe.clone();
+        let _ = tokio::task::spawn_blocking(move || windows_net::cleanup_own_orphan_core(&core_exe_clone)).await;
+
+        let mixed_port = pick_available_port(settings.mixed_port, None);
+        let clash_port = pick_available_port(settings.clash_api_port, Some(mixed_port));
+        *self.active_mixed_port.write().await = mixed_port;
+        *self.active_clash_port.write().await = clash_port;
+
+        let mut effective_settings = settings.clone();
+        effective_settings.mixed_port = mixed_port;
+        effective_settings.clash_api_port = clash_port;
+        if mixed_port != settings.mixed_port || clash_port != settings.clash_api_port {
+            self.push_log(
+                Some(app),
+                format!(
+                    "Local port {} was busy; automatically switched to free port {} (API {})",
+                    settings.mixed_port, mixed_port, clash_port
+                ),
+            )
+            .await;
+        }
+
         let cfg = build_sing_box_config(
             profile,
-            settings,
+            &effective_settings,
             &self.clash_secret,
-            Some(settings.routing_mode),
+            Some(effective_settings.routing_mode),
             pinned_ip.as_deref(),
         )?;
         let cfg_text =
@@ -263,16 +297,12 @@ impl CoreState {
             return Err(format!("Config validation failed: {}", err_txt.trim()));
         }
 
-        // Clean up any orphan VortexVPN sing-box.exe before spawning a fresh tunnel
-        let core_exe_clone = paths.sing_box_exe.clone();
-        let _ = tokio::task::spawn_blocking(move || windows_net::cleanup_own_orphan_core(&core_exe_clone)).await;
-
         // Clear old log file to keep disk compact
         let _ = fs::write(&paths.core_log_file, "");
 
         // Apply Kill Switch before starting TUN if enabled and elevated
         let mut ks_active = false;
-        if settings.routing_mode == RoutingMode::Tun && settings.kill_switch {
+        if effective_settings.routing_mode == RoutingMode::Tun && effective_settings.kill_switch {
             if windows_net::is_elevated() {
                 match windows_net::apply_kill_switch(&server_ips) {
                     Ok(_) => {
@@ -318,7 +348,7 @@ impl CoreState {
             .map_err(|e| format!("Failed starting sing-box.exe: {e}"))?;
 
         // Wait up to 3.5s for Clash API readiness & verify process stayed alive
-        let api_url = format!("http://127.0.0.1:{}/version", settings.clash_api_port);
+        let api_url = format!("http://127.0.0.1:{clash_port}/version");
         let mut ready = false;
         for _ in 0..18 {
             if let Ok(Some(status)) = child.try_wait() {
@@ -348,11 +378,11 @@ impl CoreState {
 
         *self.child.lock().await = Some(child);
 
-        if settings.routing_mode == RoutingMode::SystemProxy {
-            windows_net::set_system_proxy(true, settings.mixed_port)?;
+        if effective_settings.routing_mode == RoutingMode::SystemProxy {
+            windows_net::set_system_proxy(true, mixed_port)?;
             self.push_log(
                 Some(app),
-                format!("System Proxy enabled on 127.0.0.1:{}", settings.mixed_port),
+                format!("System Proxy enabled on 127.0.0.1:{mixed_port}"),
             )
             .await;
         } else {
@@ -421,8 +451,8 @@ impl CoreState {
         *self.last_ws_traffic_at.lock().await = None;
         *self.prev_conn_totals.lock().await = None;
         windows_net::clear_kill_switch();
-        let mixed_port = self.settings.read().await.mixed_port;
-        let _ = windows_net::set_system_proxy(false, mixed_port);
+        let active_mixed = self.active_mixed_port().await;
+        let _ = windows_net::set_system_proxy(false, active_mixed);
         windows_net::flush_dns();
 
         {
@@ -448,14 +478,13 @@ impl CoreState {
     }
 
     async fn run_session_guardian(self: Arc<Self>, app: AppHandle, gen: u64) {
-        let clash_port = self.settings.read().await.clash_api_port;
         let secret = self.clash_secret.clone();
 
         // Spawn WebSocket live traffic reader task
         let state_ws = Arc::clone(&self);
         let app_ws = app.clone();
         tokio::spawn(async move {
-            state_ws.traffic_ws_loop(app_ws, gen, clash_port, secret).await;
+            state_ws.traffic_ws_loop(app_ws, gen, secret).await;
         });
 
         // Probe exit IP cleanly once tunnel settles
@@ -466,10 +495,8 @@ impl CoreState {
             if *state_ip.session_generation.lock().await != gen {
                 return;
             }
-            let (mode, mixed_port) = {
-                let s = state_ip.settings.read().await;
-                (s.routing_mode, s.mixed_port)
-            };
+            let mode = state_ip.settings.read().await.routing_mode;
+            let mixed_port = state_ip.active_mixed_port().await;
             if let Some(ip) = probe_exit_ip(mode, mixed_port).await {
                 if *state_ip.session_generation.lock().await == gen {
                     state_ip.telemetry.write().await.exit_ip = Some(ip);
@@ -486,6 +513,7 @@ impl CoreState {
             if *state_probe.session_generation.lock().await != gen {
                 return;
             }
+            let clash_port = *state_probe.active_clash_port.read().await;
             state_probe.poll_proxy_delay(clash_port).await;
             state_probe.emit_telemetry(&app_probe).await;
         });
@@ -550,6 +578,7 @@ impl CoreState {
             // Poll active connections every 1s (also drives fallback speed calculation);
             // every 5s measure proxy delay & verify TUN interface
             tick += 1;
+            let clash_port = *self.active_clash_port.read().await;
             self.poll_connections(clash_port).await;
             if tick % 5 == 0 {
                 self.poll_proxy_delay(clash_port).await;
@@ -569,15 +598,15 @@ impl CoreState {
         self: Arc<Self>,
         app: AppHandle,
         gen: u64,
-        clash_port: u16,
         secret: String,
     ) {
-        let ws_url = format!("ws://127.0.0.1:{clash_port}/traffic");
         loop {
             if *self.session_generation.lock().await != gen || !*self.desired_connected.read().await {
                 break;
             }
-            let Ok(mut req) = ws_url.clone().into_client_request() else {
+            let clash_port = *self.active_clash_port.read().await;
+            let ws_url = format!("ws://127.0.0.1:{clash_port}/traffic");
+            let Ok(mut req) = ws_url.into_client_request() else {
                 break;
             };
             if let Ok(hv) = HeaderValue::from_str(&format!("Bearer {secret}")) {
@@ -860,4 +889,37 @@ pub fn read_core_log_tail(max_lines: usize) -> String {
     }
     let start = lines.len().saturating_sub(max_lines);
     lines[start..].join("\n")
+}
+
+fn pick_available_port(preferred: u16, exclude: Option<u16>) -> u16 {
+    if preferred > 0
+        && exclude != Some(preferred)
+        && std::net::TcpListener::bind(("127.0.0.1", preferred)).is_ok()
+    {
+        return preferred;
+    }
+    for _ in 0..4 {
+        if let Ok(listener) = std::net::TcpListener::bind(("127.0.0.1", 0)) {
+            if let Ok(addr) = listener.local_addr() {
+                if exclude != Some(addr.port()) {
+                    return addr.port();
+                }
+            }
+        }
+    }
+    preferred
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_pick_available_port_avoids_occupied_port() {
+        let busy = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let occupied_port = busy.local_addr().unwrap().port();
+        let chosen = pick_available_port(occupied_port, None);
+        assert_ne!(chosen, occupied_port);
+        assert_ne!(chosen, 0);
+    }
 }

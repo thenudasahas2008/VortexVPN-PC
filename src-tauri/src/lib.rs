@@ -339,10 +339,8 @@ async fn run_speed_test_cmd(
     app: AppHandle,
     core: State<'_, SharedCore>,
 ) -> Result<Vec<SpeedTestResult>, String> {
-    let (mode, mixed_port) = {
-        let s = core.0.settings.read().await;
-        (s.routing_mode, s.mixed_port)
-    };
+    let mode = core.0.settings.read().await.routing_mode;
+    let mixed_port = core.0.active_mixed_port().await;
     let (is_connected, prof_name) = {
         let t = core.0.telemetry.read().await;
         (
@@ -375,10 +373,8 @@ async fn check_site_access_cmd(
     core: State<'_, SharedCore>,
     target: String,
 ) -> Result<SiteCheckResult, String> {
-    let (mode, mixed_port) = {
-        let s = core.0.settings.read().await;
-        (s.routing_mode, s.mixed_port)
-    };
+    let mode = core.0.settings.read().await.routing_mode;
+    let mixed_port = core.0.active_mixed_port().await;
     let is_connected = matches!(
         core.0.telemetry.read().await.phase,
         ConnectionPhase::Connected
@@ -488,7 +484,7 @@ async fn emergency_reset_network(
 ) -> Result<SystemDiagnostics, String> {
     let _ = core.0.disconnect(Some(&app)).await;
     windows_net::clear_kill_switch();
-    let mixed_port = core.0.settings.read().await.mixed_port;
+    let mixed_port = core.0.active_mixed_port().await;
     let _ = windows_net::set_system_proxy(false, mixed_port);
     windows_net::flush_dns();
     update_tray_visuals(&app, false, "");
@@ -664,7 +660,7 @@ pub fn run() {
                             tauri::async_runtime::spawn(async move {
                                 let _ = core.disconnect(Some(&app_h)).await;
                                 windows_net::clear_kill_switch();
-                                let port = core.settings.read().await.mixed_port;
+                                let port = core.active_mixed_port().await;
                                 let _ = windows_net::set_system_proxy(false, port);
                                 windows_net::flush_dns();
                                 update_tray_visuals(&app_h, false, "");
