@@ -92,7 +92,7 @@ impl Default for AppSettings {
         Self {
             routing_mode: RoutingMode::Tun,
             tun_stack: TunStack::Mixed,
-            mtu: 1500,
+            mtu: 4096,
             strict_route: true,
             endpoint_independent_nat: true,
             block_ipv6: true,

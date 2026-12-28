@@ -123,29 +123,29 @@ pub async fn run_speed_test(
     };
     let jitter_ms = calc_jitter(&rtts);
 
-    // 2. Multi-connection Download (4 independent HTTP/1.1 TCP sockets, 7.5s, discard 1.0s slow-start)
-    // Rotates automatically to Hetzner / OVH proof mirrors if Cloudflare rate-limits (HTTP 429) on shared VPN IPs.
+    // 2. Multi-connection Download (8 independent HTTP/1.1 TCP sockets, 7.5s, discard 1.0s slow-start)
+    // Rotates automatically across Cloudflare, Hetzner & OVH mirrors for full line saturation.
     let dl_bytes = Arc::new(AtomicU64::new(0));
     let dl_stop = Arc::new(AtomicBool::new(false));
     let dl_start = Instant::now();
     let dl_duration = Duration::from_millis(7500);
     let warmup_cutoff = Duration::from_millis(1000);
     let dl_mirrors = Arc::new(vec![
-        "https://speed.cloudflare.com/__down?bytes=25000000",
+        "https://speed.cloudflare.com/__down?bytes=50000000",
         "https://fsn1-speed.hetzner.com/100MB.bin",
         "https://proof.ovh.net/files/100Mb.dat",
         "https://proof.ovh.net/files/10Mb.dat",
     ]);
     let mut dl_tasks = Vec::new();
 
-    for _ in 0..4 {
+    for idx in 0..8 {
         let c = build_stream_client(proxy_port, true)?;
         let counter = Arc::clone(&dl_bytes);
         let stop = Arc::clone(&dl_stop);
         let user_cancel = Arc::clone(&cancel);
         let mirrors = Arc::clone(&dl_mirrors);
         dl_tasks.push(tokio::spawn(async move {
-            let mut mirror_idx = 0usize;
+            let mut mirror_idx = if idx < 6 { 0 } else { 1 };
             while !stop.load(Ordering::Relaxed)
                 && !user_cancel.load(Ordering::Relaxed)
                 && dl_start.elapsed() < dl_duration
@@ -233,14 +233,14 @@ pub async fn run_speed_test(
         }
     };
 
-    // 3. Multi-connection Upload (4 independent HTTP/1.1 TCP sockets with explicit Content-Length, 6.5s)
+    // 3. Multi-connection Upload (6 independent HTTP/1.1 TCP sockets with explicit 2MB/512KB payloads, 6.5s)
     // Uses fixed-size POST waves rather than chunked Transfer-Encoding so proxies & WAFs never stall/reject uploads.
     let ul_bytes = Arc::new(AtomicU64::new(0));
     let ul_stop = Arc::new(AtomicBool::new(false));
     let ul_start = Instant::now();
     let ul_duration = Duration::from_millis(6500);
-    let ul_payload_cf = Arc::new(vec![0x5Au8; 1024 * 1024]);
-    let ul_payload_fb = Arc::new(vec![0x5Au8; 256 * 1024]);
+    let ul_payload_cf = Arc::new(vec![0x5Au8; 2 * 1024 * 1024]);
+    let ul_payload_fb = Arc::new(vec![0x5Au8; 512 * 1024]);
     let ul_mirrors = Arc::new(vec![
         ("https://speed.cloudflare.com/__up", true),
         ("https://httpbingo.org/post", false),
@@ -248,7 +248,7 @@ pub async fn run_speed_test(
     ]);
     let mut ul_tasks = Vec::new();
 
-    for _ in 0..4 {
+    for _ in 0..6 {
         let c = build_stream_client(proxy_port, true)?;
         let counter = Arc::clone(&ul_bytes);
         let stop = Arc::clone(&ul_stop);

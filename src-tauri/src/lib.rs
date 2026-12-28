@@ -607,7 +607,7 @@ async fn update_core_engine_cmd(
         )
     };
     if was_connected {
-        let _ = core.0.disconnect(Some(&app)).await;
+        core.0.pause_for_binary_swap(&app).await;
     }
     let install_res = tokio::task::spawn_blocking(move || updater::install_downloaded_core_archive(&zip_path))
         .await
@@ -615,7 +615,7 @@ async fn update_core_engine_cmd(
 
     if was_connected {
         if let Some(pid) = active_pid {
-            if core.0.connect(app.clone(), pid).await.is_ok() {
+            if core.0.resume_after_binary_swap(&app, pid).await.is_ok() {
                 let name = core
                     .0
                     .telemetry

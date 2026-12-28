@@ -503,6 +503,54 @@ impl CoreState {
         }
     }
 
+    /// Briefly pauses sing-box during an in-place core binary update while keeping Kill Switch armed
+    /// and never transitioning telemetry to Disconnected.
+    pub async fn pause_for_binary_swap(&self, app: &AppHandle) {
+        let _op_guard = self.connect_op_lock.lock().await;
+        {
+            let mut g = self.session_generation.lock().await;
+            *g += 1;
+        }
+        {
+            let mut t = self.telemetry.write().await;
+            t.phase = ConnectionPhase::Reconnecting;
+            t.up_bps = 0;
+            t.down_bps = 0;
+        }
+        self.emit_telemetry(app).await;
+        self.push_log(Some(app), "Swapping core binary seamlessly (Kill Switch remains armed)...")
+            .await;
+        self.stop_process_only().await;
+    }
+
+    pub async fn resume_after_binary_swap(self: &Arc<Self>, app: &AppHandle, profile_id: String) -> Result<(), String> {
+        let _op_guard = self.connect_op_lock.lock().await;
+        let profile = {
+            let list = self.profiles.read().await;
+            list.iter()
+                .find(|p| p.id == profile_id)
+                .cloned()
+                .ok_or("Active profile not found after core update")?
+        };
+        let settings = self.settings.read().await.clone();
+        let gen = {
+            let mut g = self.session_generation.lock().await;
+            *g += 1;
+            *g
+        };
+        *self.desired_connected.write().await = true;
+        *self.active_profile.write().await = Some(profile.clone());
+
+        self.spawn_tunnel(app, &profile, &settings).await?;
+
+        let state_bg = Arc::clone(self);
+        let app_bg = app.clone();
+        tokio::spawn(async move {
+            state_bg.run_session_guardian(app_bg, gen).await;
+        });
+        Ok(())
+    }
+
     pub async fn disconnect(&self, app: Option<&AppHandle>) -> Result<(), String> {
         let _op_guard = self.connect_op_lock.lock().await;
         *self.desired_connected.write().await = false;
