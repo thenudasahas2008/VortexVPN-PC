@@ -522,9 +522,9 @@
               <div class="field-group">
                 <label for="set-mtu">Packet Size (MTU)</label>
                 <select id="set-mtu" class="input-control">
+                  <option value="1500">1500 - Wire-Matched Full Speed (Recommended - Fastest Upload &amp; Download)</option>
+                  <option value="4096">4096 - Large Wintun Buffer (Alternate Download Burst)</option>
                   <option value="9000">9000 - Jumbo Wintun Turbo (Highest IDM &amp; Multi-Stream Burst)</option>
-                  <option value="4096">4096 - Max Speed Wintun (Recommended - Fastest Steam, IDM &amp; Browsers)</option>
-                  <option value="1500">1500 - Standard Ethernet (Balanced)</option>
                   <option value="1420">1420 - WireGuard / Strict Carrier Friendly</option>
                   <option value="1280">1280 - Maximum Compatibility</option>
                 </select>
@@ -567,8 +567,8 @@
               <div class="field-group">
                 <label for="set-dns-preset">Remote DNS Provider</label>
                 <select id="set-dns-preset" class="input-control">
-                  <option value="cloudflare_doh">Cloudflare DoH (1.1.1.1 HTTPS - Recommended)</option>
-                  <option value="cloudflare">Cloudflare (1.1.1.1 Fast TCP)</option>
+                  <option value="cloudflare">Cloudflare (1.1.1.1 Fast TCP - Recommended)</option>
+                  <option value="cloudflare_doh">Cloudflare DoH (1.1.1.1 HTTPS)</option>
                   <option value="google">Google (8.8.8.8 Fast TCP)</option>
                   <option value="quad9">Quad9 (9.9.9.9 DoH)</option>
                   <option value="adguard">AdGuard DNS (Ad-blocking DoH)</option>

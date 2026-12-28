@@ -154,8 +154,9 @@ fn requires_tunnel_reload(old: &AppSettings, new: &AppSettings) -> bool {
 async fn save_settings(
     app: AppHandle,
     core: State<'_, SharedCore>,
-    settings: AppSettings,
+    mut settings: AppSettings,
 ) -> Result<AppSettings, String> {
+    settings.fast_defaults_v37 = true;
     storage::save_settings(&settings)?;
     let needs_reload = {
         let mut s = core.0.settings.write().await;

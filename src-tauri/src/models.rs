@@ -85,6 +85,8 @@ pub struct AppSettings {
     pub selected_profile_id: Option<String>,
     pub mixed_port: u16,
     pub clash_api_port: u16,
+    #[serde(default)]
+    pub fast_defaults_v37: bool,
 }
 
 impl Default for AppSettings {
@@ -92,7 +94,7 @@ impl Default for AppSettings {
         Self {
             routing_mode: RoutingMode::Tun,
             tun_stack: TunStack::Mixed,
-            mtu: 4096,
+            mtu: 1500,
             strict_route: true,
             endpoint_independent_nat: true,
             block_ipv6: true,
@@ -100,7 +102,7 @@ impl Default for AppSettings {
             auto_reconnect: true,
             reconnect_interval_secs: 2,
             dns_leak_shield: true,
-            dns_preset: DnsPreset::CloudflareDoh,
+            dns_preset: DnsPreset::Cloudflare,
             custom_dns: "1.1.1.1".to_string(),
             enable_mux: false,
             tcp_keepalive_secs: 15,
@@ -117,6 +119,7 @@ impl Default for AppSettings {
             selected_profile_id: None,
             mixed_port: 10808,
             clash_api_port: 19090,
+            fast_defaults_v37: true,
         }
     }
 }

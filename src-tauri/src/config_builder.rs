@@ -215,7 +215,7 @@ pub fn apply_profile_overrides(profile: &VpnProfile, settings: &AppSettings) -> 
         ob_type.as_str(),
         "vless" | "vmess" | "trojan" | "shadowsocks" | "hysteria2" | "tuic"
     ) {
-        obj.insert("connect_timeout".into(), Value::String("5s".into()));
+        obj.insert("connect_timeout".into(), Value::String("15s".into()));
         obj.insert("tcp_fast_open".into(), Value::Bool(false));
     }
     if matches!(
@@ -343,7 +343,7 @@ pub fn build_sing_box_config_with_interface(
     let bypass_domains = normalize_domain_list(&settings.direct_bypass_domains);
 
     let mut route_rules = vec![
-        json!({ "action": "sniff", "timeout": "50ms" }),
+        json!({ "action": "sniff", "timeout": "25ms" }),
         json!({ "protocol": "dns", "action": "hijack-dns" }),
     ];
     if settings.optimize_web_quic {

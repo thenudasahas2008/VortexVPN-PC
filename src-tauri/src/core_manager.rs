@@ -410,6 +410,7 @@ impl CoreState {
                 "-D",
                 &paths.core_dir.to_string_lossy(),
             ])
+            .env("GOGC", "200")
             .creation_flags(CREATE_NO_WINDOW | 0x0000_8000)
             .stdout(Stdio::null())
             .stderr(stderr_cfg)
