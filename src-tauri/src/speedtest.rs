@@ -495,7 +495,7 @@ pub async fn check_site_access(
             let detail = if ok {
                 format!("Reachable ({code}) in {ms} ms")
             } else if code == 403 || code == 503 {
-                format!("HTTP {code} (Cloudflare/WAF challenge on current exit IP — try another node or check DNS) in {ms} ms")
+                format!("HTTP {code} (Cloudflare/WAF challenge on current exit IP - try another node or check DNS) in {ms} ms")
             } else {
                 format!("HTTP {code} in {ms} ms")
             };

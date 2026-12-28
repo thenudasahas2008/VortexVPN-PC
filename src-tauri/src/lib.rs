@@ -82,9 +82,9 @@ fn update_tray_visuals(app: &AppHandle, connected: bool, label: &str) {
             let _ = tray.set_icon(Some(img));
         }
         let tip = if connected {
-            format!("VortexVPN — Protected ({label})")
+            format!("VortexVPN - Protected ({label})")
         } else {
-            "VortexVPN — Disconnected".to_string()
+            "VortexVPN - Disconnected".to_string()
         };
         let _ = tray.set_tooltip(Some(tip));
     }
@@ -703,7 +703,7 @@ pub fn run() {
             let core_menu = Arc::clone(&core_for_setup);
             TrayIconBuilder::with_id("main-tray")
                 .icon(tray_img)
-                .tooltip("VortexVPN — Disconnected")
+                .tooltip("VortexVPN - Disconnected")
                 .menu(&menu)
                 .show_menu_on_left_click(false)
                 .on_tray_icon_event(|tray, event| {

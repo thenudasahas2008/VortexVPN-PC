@@ -331,7 +331,7 @@ impl CoreState {
             self.push_log(
                 Some(app),
                 format!(
-                    "Notice: Another VPN adapter is active ({}) — close it if routes conflict",
+                    "Notice: Another VPN adapter is active ({}) - close it if routes conflict",
                     competing.join(", ")
                 ),
             )
@@ -714,7 +714,7 @@ impl CoreState {
                             self.emit_telemetry(&app).await;
                             self.push_log(
                                 Some(&app),
-                                "Tunnel unresponsive (silent stall detected) — recycling core cleanly...",
+                                "Tunnel unresponsive (silent stall detected) - recycling core cleanly...",
                             )
                             .await;
                             let _op_guard = self.connect_op_lock.lock().await;
@@ -931,13 +931,13 @@ impl CoreState {
                 && !l.contains(": EOF")
         }) {
             let summary = if err_line.contains("forbidden by its access permissions") {
-                "Outbound socket blocked by Windows Firewall / leftover X-Tunnel Kill Switch — quit X-Tunnel or click Emergency Reset in Settings"
+                "Outbound socket blocked by Windows Firewall / leftover X-Tunnel Kill Switch - quit X-Tunnel or click Emergency Reset in Settings"
             } else if err_line.contains("x509:") {
-                "TLS certificate mismatch with SNI — check Allow Insecure / Auto-SNI setting"
+                "TLS certificate mismatch with SNI - check Allow Insecure / Auto-SNI setting"
             } else if err_line.contains("connection refused") {
                 "VPN server refused connection (port closed or server down)"
             } else if err_line.contains("i/o timeout") || err_line.contains("deadline exceeded") {
-                "VPN server timed out — check internet or try another server"
+                "VPN server timed out - check internet or try another server"
             } else {
                 err_line
             };

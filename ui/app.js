@@ -743,7 +743,7 @@ async function init() {
       }
       const updated = await invoke("import_configs", { rawText: txt, groupName: "Clipboard" });
       applyImportedProfilesState(updated);
-      showToast("Imported from clipboard — measuring ping...");
+      showToast("Imported from clipboard - measuring ping...");
     } catch (e) {
       showToast(`Clipboard import failed: ${e}`, "err");
     }
@@ -758,7 +758,7 @@ async function init() {
       const txt = await file.text();
       const updated = await invoke("import_configs", { rawText: txt, groupName: file.name });
       applyImportedProfilesState(updated);
-      showToast(`Imported from ${file.name} — measuring ping...`);
+      showToast(`Imported from ${file.name} - measuring ping...`);
     } catch (err) {
       showToast(String(err), "err");
     } finally {
@@ -774,7 +774,7 @@ async function init() {
       const updated = await invoke("import_configs", { rawText: raw, groupName: grp });
       $("dlg-import").close();
       applyImportedProfilesState(updated);
-      showToast("Configs imported — measuring ping...");
+      showToast("Configs imported - measuring ping...");
     } catch (err) {
       showToast(String(err), "err");
     }
@@ -788,7 +788,7 @@ async function init() {
       const updated = await invoke("import_subscription_url", { url, groupName: grp });
       $("dlg-sub").close();
       applyImportedProfilesState(updated);
-      showToast("Subscription imported — measuring ping...");
+      showToast("Subscription imported - measuring ping...");
     } catch (err) {
       showToast(String(err), "err");
     }
@@ -1360,7 +1360,7 @@ async function init() {
   $("btn-apply-app-update").addEventListener("click", triggerInstallAppUpdate);
   $("btn-popup-install-update")?.addEventListener("click", triggerInstallAppUpdate);
 
-  // Silent background check 1.8s after startup + every 20 minutes — pops up modal automatically if newer release exists
+  // Silent background check 1.8s after startup + every 20 minutes - pops up modal automatically if newer release exists
   setTimeout(() => {
     runUpdateCheck({ silent: true, showPopupIfAvailable: true });
   }, 1800);
