@@ -9,7 +9,7 @@ mod windows_net;
 
 use crate::core_manager::{read_core_log_tail, CoreState};
 use crate::models::{
-    ActiveConnInfo, AppSettings, ConnectionPhase, ProfilePingResult, SiteCheckResult,
+    ActiveConnInfo, AppSettings, ConnectionPhase, ProfilePingResult, RoutingMode, SiteCheckResult,
     SpeedTestResult, SystemDiagnostics, TelemetrySnapshot, UpdateCheckResult, VpnProfile,
 };
 use crate::storage::PortablePaths;
@@ -271,11 +271,17 @@ async fn import_subscription_url(
     if !(trimmed.starts_with("http://") || trimmed.starts_with("https://")) {
         return Err("Subscription URL must start with http:// or https://".into());
     }
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(12))
-        .user_agent("VortexVPN/1.0")
-        .build()
-        .map_err(|e| format!("HTTP error: {e}"))?;
+    let proxy_port = active_proxy_port(&core.0).await;
+    let mut b = reqwest::Client::builder()
+        .connect_timeout(std::time::Duration::from_secs(12))
+        .read_timeout(std::time::Duration::from_secs(15))
+        .user_agent("VortexVPN/1.0");
+    if let Some(p) = proxy_port {
+        if let Ok(px) = reqwest::Proxy::all(format!("http://127.0.0.1:{p}")) {
+            b = b.proxy(px);
+        }
+    }
+    let client = b.build().map_err(|e| format!("HTTP error: {e}"))?;
     let resp = client
         .get(trimmed)
         .send()
@@ -473,6 +479,39 @@ async fn write_clipboard_cmd(text: String) -> Result<(), String> {
         .map_err(|e| format!("Clipboard task error: {e}"))?
 }
 
+async fn active_proxy_port(core: &CoreState) -> Option<u16> {
+    let connected = matches!(
+        core.telemetry.read().await.phase,
+        ConnectionPhase::Connected | ConnectionPhase::Connecting | ConnectionPhase::Reconnecting
+    );
+    if !connected {
+        return None;
+    }
+    let mode = core.settings.read().await.routing_mode;
+    if mode == RoutingMode::SystemProxy {
+        Some(core.active_mixed_port().await)
+    } else {
+        None
+    }
+}
+
+fn save_reconnect_marker(profile_id: Option<&str>) {
+    let marker = PortablePaths::get().data_dir.join(".reconnect_after_update");
+    if let Some(pid) = profile_id {
+        let _ = std::fs::write(&marker, pid.as_bytes());
+    } else {
+        let _ = std::fs::remove_file(&marker);
+    }
+}
+
+fn take_reconnect_marker() -> Option<String> {
+    let marker = PortablePaths::get().data_dir.join(".reconnect_after_update");
+    let pid = std::fs::read_to_string(&marker).ok()?;
+    let _ = std::fs::remove_file(&marker);
+    let clean = pid.trim().to_string();
+    if clean.is_empty() { None } else { Some(clean) }
+}
+
 #[tauri::command]
 async fn check_updates_cmd(core: State<'_, SharedCore>) -> Result<UpdateCheckResult, String> {
     let diag = collect_diagnostics();
@@ -480,7 +519,8 @@ async fn check_updates_cmd(core: State<'_, SharedCore>) -> Result<UpdateCheckRes
         let s = core.0.settings.read().await;
         (s.local_installer_dir.clone(), s.update_manifest_url.clone())
     };
-    Ok(updater::check_updates(&local_dir, &manifest_url, &diag.core_version).await)
+    let proxy_port = active_proxy_port(&core.0).await;
+    Ok(updater::check_updates(&local_dir, &manifest_url, &diag.core_version, proxy_port).await)
 }
 
 #[tauri::command]
@@ -490,11 +530,23 @@ async fn apply_local_app_update_cmd(
     guard: State<'_, MutexHolder>,
     installer_path: String,
 ) -> Result<(), String> {
+    let active_pid = {
+        let t = core.0.telemetry.read().await;
+        if matches!(
+            t.phase,
+            ConnectionPhase::Connected | ConnectionPhase::Connecting | ConnectionPhase::Reconnecting
+        ) {
+            t.profile_id.clone()
+        } else {
+            None
+        }
+    };
+    windows_net::launch_installer_update(&installer_path, true)?;
+    save_reconnect_marker(active_pid.as_deref());
     let _ = core.0.disconnect(None).await;
     if let Ok(mut g) = guard.0.lock() {
         *g = None;
     }
-    windows_net::launch_installer_update(&installer_path, true)?;
     app.exit(0);
     Ok(())
 }
@@ -510,12 +562,26 @@ async fn apply_remote_app_update_cmd(
         .join("VortexVPN-Updates")
         .to_string_lossy()
         .to_string();
-    let exe_path = updater::download_remote_installer(&app, &download_url, &dest_dir).await?;
+    let proxy_port = active_proxy_port(&core.0).await;
+    let exe_path =
+        updater::download_remote_installer(&app, &download_url, &dest_dir, proxy_port).await?;
+    let active_pid = {
+        let t = core.0.telemetry.read().await;
+        if matches!(
+            t.phase,
+            ConnectionPhase::Connected | ConnectionPhase::Connecting | ConnectionPhase::Reconnecting
+        ) {
+            t.profile_id.clone()
+        } else {
+            None
+        }
+    };
+    windows_net::launch_installer_update(&exe_path, true)?;
+    save_reconnect_marker(active_pid.as_deref());
     let _ = core.0.disconnect(None).await;
     if let Ok(mut g) = guard.0.lock() {
         *g = None;
     }
-    windows_net::launch_installer_update(&exe_path, true)?;
     app.exit(0);
     Ok(())
 }
@@ -526,21 +592,45 @@ async fn update_core_engine_cmd(
     core: State<'_, SharedCore>,
     download_url: String,
 ) -> Result<String, String> {
-    let was_connected = matches!(
-        core.0.telemetry.read().await.phase,
-        ConnectionPhase::Connected | ConnectionPhase::Connecting | ConnectionPhase::Reconnecting
-    );
-    let active_pid = core.0.telemetry.read().await.profile_id.clone();
+    // Keep VPN connected during the entire GitHub download so zero normal data is used
+    let proxy_port = active_proxy_port(&core.0).await;
+    let zip_path = updater::download_core_archive(&app, &download_url, proxy_port).await?;
+
+    let (was_connected, active_pid) = {
+        let t = core.0.telemetry.read().await;
+        (
+            matches!(
+                t.phase,
+                ConnectionPhase::Connected | ConnectionPhase::Connecting | ConnectionPhase::Reconnecting
+            ),
+            t.profile_id.clone(),
+        )
+    };
     if was_connected {
         let _ = core.0.disconnect(Some(&app)).await;
     }
-    let msg = updater::download_and_install_core(&app, &download_url).await?;
-    core.0.push_log(Some(&app), msg.clone()).await;
+    let install_res = tokio::task::spawn_blocking(move || updater::install_downloaded_core_archive(&zip_path))
+        .await
+        .map_err(|e| format!("Core install task failed: {e}"))?;
+
     if was_connected {
         if let Some(pid) = active_pid {
-            let _ = core.0.connect(app.clone(), pid).await;
+            if core.0.connect(app.clone(), pid).await.is_ok() {
+                let name = core
+                    .0
+                    .telemetry
+                    .read()
+                    .await
+                    .profile_name
+                    .clone()
+                    .unwrap_or_else(|| "VPN".into());
+                update_tray_visuals(&app, true, &name);
+            }
         }
     }
+
+    let msg = install_res?;
+    core.0.push_log(Some(&app), msg.clone()).await;
     Ok(msg)
 }
 
@@ -626,11 +716,12 @@ pub fn run() {
         let _ = windows_net::set_system_proxy(false, settings.mixed_port);
     }
 
-    // Parse optional --connect <profile_id> CLI handoff arg (used after UAC elevation)
+    // Parse optional --connect <profile_id> CLI handoff arg or post-update reconnect marker
     let auto_connect_id = args
         .windows(2)
         .find(|w| w[0] == "--connect")
-        .map(|w| w[1].clone());
+        .map(|w| w[1].clone())
+        .or_else(take_reconnect_marker);
 
     let core_for_setup = Arc::clone(&core_state);
     let core_for_close = Arc::clone(&core_state);

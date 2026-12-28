@@ -1371,6 +1371,7 @@ async function init() {
   $("btn-update-core").addEventListener("click", async () => {
     if (!lastUpdateInfo?.latest_core_url) return;
     const btn = $("btn-update-core");
+    const origText = btn.textContent || "Update Core";
     btn.disabled = true;
     btn.textContent = "Updating Core...";
     pendingUpdateTotalBytes = Number(lastUpdateInfo.latest_core_size_bytes || 0);
@@ -1383,6 +1384,7 @@ async function init() {
       state.diagnostics = await invoke("get_diagnostics");
       renderSettings();
     } catch (err) {
+      btn.textContent = origText;
       showToast(String(err), "err");
     } finally {
       pendingUpdateTotalBytes = 0;

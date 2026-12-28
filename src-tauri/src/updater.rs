@@ -90,10 +90,28 @@ fn find_best_local_installer(dir_str: &str) -> Option<(PathBuf, String, u64)> {
     best
 }
 
+fn build_updater_client(
+    connect_secs: u64,
+    read_secs: u64,
+    proxy_port: Option<u16>,
+) -> Result<reqwest::Client, String> {
+    let mut b = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(connect_secs))
+        .read_timeout(Duration::from_secs(read_secs))
+        .user_agent("VortexVPN-Updater/1.0");
+    if let Some(p) = proxy_port {
+        if let Ok(px) = reqwest::Proxy::all(format!("http://127.0.0.1:{p}")) {
+            b = b.proxy(px);
+        }
+    }
+    b.build().map_err(|e| format!("HTTP client error: {e}"))
+}
+
 pub async fn check_updates(
     local_dir: &str,
     manifest_url: &str,
     current_core_version: &str,
+    proxy_port: Option<u16>,
 ) -> UpdateCheckResult {
     let app_version = env!("CARGO_PKG_VERSION").to_string();
     let local_found = find_best_local_installer(local_dir);
@@ -110,35 +128,44 @@ pub async fn check_updates(
         None => (None, None, None, false),
     };
 
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(6))
-        .user_agent("VortexVPN-Updater/1.0")
-        .build()
-        .unwrap_or_default();
+    let client = build_updater_client(12, 15, proxy_port).unwrap_or_default();
 
-    // Check remote GitHub Releases (thenudasahas2008/VortexVPN-PC) or optional custom manifest JSON
-    let mut remote_app_version = None;
-    let mut remote_app_url = None;
-    let mut remote_app_size_bytes = None;
-    let mut remote_app_available = false;
-    let mut release_notes = None;
+    // Check remote GitHub Releases (thenudasahas2008/VortexVPN-PC) & sing-box concurrently
     let m_url = if manifest_url.trim().is_empty() {
         "https://api.github.com/repos/thenudasahas2008/VortexVPN-PC/releases/latest"
     } else {
         manifest_url.trim()
     };
-    if m_url.starts_with("http://") || m_url.starts_with("https://") {
-        if let Ok(resp) = client.get(m_url).send().await {
-            if let Ok(v) = resp.json::<Value>().await {
-                if let Some((ver, dl, notes, sz)) = extract_remote_release_info(&v) {
-                    remote_app_available = is_newer_version(&ver, &app_version);
-                    remote_app_version = Some(ver);
-                    remote_app_url = Some(dl);
-                    remote_app_size_bytes = sz;
-                    release_notes = notes;
-                }
-            }
+
+    let app_fut = async {
+        if !(m_url.starts_with("http://") || m_url.starts_with("https://")) {
+            return None;
         }
+        let resp = client.get(m_url).send().await.ok()?;
+        let v = resp.json::<Value>().await.ok()?;
+        extract_remote_release_info(&v)
+    };
+    let core_fut = async {
+        let resp = client
+            .get("https://api.github.com/repos/SagerNet/sing-box/releases/latest")
+            .send()
+            .await
+            .ok()?;
+        resp.json::<Value>().await.ok()
+    };
+    let (remote_info, core_json) = tokio::join!(app_fut, core_fut);
+
+    let mut remote_app_version = None;
+    let mut remote_app_url = None;
+    let mut remote_app_size_bytes = None;
+    let mut remote_app_available = false;
+    let mut release_notes = None;
+    if let Some((ver, dl, notes, sz)) = remote_info {
+        remote_app_available = is_newer_version(&ver, &app_version);
+        remote_app_version = Some(ver);
+        remote_app_url = Some(dl);
+        remote_app_size_bytes = sz;
+        release_notes = notes;
     }
 
     // Check latest official sing-box release
@@ -151,35 +178,29 @@ pub async fn check_updates(
         .find(|tok| tok.chars().next().is_some_and(|c| c.is_ascii_digit()))
         .unwrap_or(current_core_version);
 
-    if let Ok(resp) = client
-        .get("https://api.github.com/repos/SagerNet/sing-box/releases/latest")
-        .send()
-        .await
-    {
-        if let Ok(v) = resp.json::<Value>().await {
-            if let Some(tag) = v["tag_name"].as_str() {
-                let clean_tag = tag.trim_start_matches(['v', 'V']).to_string();
-                let asset_info = v["assets"]
-                    .as_array()
-                    .and_then(|arr| {
-                        arr.iter().find_map(|a| {
-                            let n = a["name"].as_str()?;
-                            if n.ends_with("windows-amd64.zip") {
-                                Some((
-                                    a["browser_download_url"].as_str().map(|s| s.to_string())?,
-                                    a["size"].as_u64(),
-                                ))
-                            } else {
-                                None
-                            }
-                        })
-                    });
-                core_update_available = is_newer_version(&clean_tag, cur_core_num);
-                latest_core_version = Some(clean_tag);
-                if let Some((u, sz)) = asset_info {
-                    latest_core_url = Some(u);
-                    latest_core_size_bytes = sz;
-                }
+    if let Some(v) = core_json {
+        if let Some(tag) = v["tag_name"].as_str() {
+            let clean_tag = tag.trim_start_matches(['v', 'V']).to_string();
+            let asset_info = v["assets"]
+                .as_array()
+                .and_then(|arr| {
+                    arr.iter().find_map(|a| {
+                        let n = a["name"].as_str()?;
+                        if n.ends_with("windows-amd64.zip") {
+                            Some((
+                                a["browser_download_url"].as_str().map(|s| s.to_string())?,
+                                a["size"].as_u64(),
+                            ))
+                        } else {
+                            None
+                        }
+                    })
+                });
+            core_update_available = is_newer_version(&clean_tag, cur_core_num);
+            latest_core_version = Some(clean_tag);
+            if let Some((u, sz)) = asset_info {
+                latest_core_url = Some(u);
+                latest_core_size_bytes = sz;
             }
         }
     }
@@ -251,6 +272,7 @@ pub async fn download_remote_installer(
     app: &AppHandle,
     url: &str,
     dest_dir: &str,
+    proxy_port: Option<u16>,
 ) -> Result<String, String> {
     if !(url.starts_with("http://") || url.starts_with("https://")) {
         return Err("Invalid installer download URL".into());
@@ -270,11 +292,7 @@ pub async fn download_remote_installer(
         }),
     );
 
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(180))
-        .user_agent("VortexVPN-Updater/1.0")
-        .build()
-        .map_err(|e| format!("HTTP error: {e}"))?;
+    let client = build_updater_client(15, 30, proxy_port)?;
     let resp = client
         .get(url)
         .send()
@@ -356,7 +374,12 @@ pub async fn download_remote_installer(
     Ok(out_path.to_string_lossy().to_string())
 }
 
-pub async fn download_and_install_core(app: &AppHandle, url: &str) -> Result<String, String> {
+/// Downloads and validates the core ZIP archive while keeping any active VPN tunnel connected.
+pub async fn download_core_archive(
+    app: &AppHandle,
+    url: &str,
+    proxy_port: Option<u16>,
+) -> Result<PathBuf, String> {
     let paths = PortablePaths::get();
     if paths
         .root_dir
@@ -379,11 +402,7 @@ pub async fn download_and_install_core(app: &AppHandle, url: &str) -> Result<Str
         }),
     );
 
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(120))
-        .user_agent("VortexVPN-Updater/1.0")
-        .build()
-        .map_err(|e| format!("HTTP error: {e}"))?;
+    let client = build_updater_client(15, 30, proxy_port)?;
     let resp = client
         .get(url)
         .send()
@@ -429,6 +448,10 @@ pub async fn download_and_install_core(app: &AppHandle, url: &str) -> Result<Str
         }
     }
 
+    if bytes.len() < 1024 || &bytes[..2] != b"PK" {
+        return Err("Downloaded core archive is incomplete or invalid".into());
+    }
+
     let _ = app.emit(
         "vpn://update-progress",
         json!({
@@ -441,16 +464,22 @@ pub async fn download_and_install_core(app: &AppHandle, url: &str) -> Result<Str
     );
 
     let zip_path = paths.data_dir.join("_core_update.zip");
+    fs::write(&zip_path, &bytes).map_err(|e| format!("Failed saving core archive: {e}"))?;
+    Ok(zip_path)
+}
+
+/// Replaces `sing-box.exe` from an already-downloaded `_core_update.zip` archive.
+pub fn install_downloaded_core_archive(zip_path: &Path) -> Result<String, String> {
+    let paths = PortablePaths::get();
     let tmp_dir = paths.data_dir.join("_core_tmp");
     let _ = fs::remove_dir_all(&tmp_dir);
-    fs::write(&zip_path, &bytes).map_err(|e| format!("Failed saving core archive: {e}"))?;
 
     // Release any lingering sing-box.exe file lock before replacing binary
     let _ = Command::new("taskkill.exe")
         .args(["/F", "/IM", "sing-box.exe"])
         .creation_flags(CREATE_NO_WINDOW)
         .output();
-    std::thread::sleep(Duration::from_millis(450));
+    std::thread::sleep(Duration::from_millis(350));
 
     let old_backup = paths.sing_box_exe.with_extension("exe.old");
     let _ = fs::remove_file(&old_backup);
@@ -474,7 +503,7 @@ pub async fn download_and_install_core(app: &AppHandle, url: &str) -> Result<Str
         .output()
         .map_err(|e| format!("Extract error: {e}"))?;
 
-    let _ = fs::remove_file(&zip_path);
+    let _ = fs::remove_file(zip_path);
     let _ = fs::remove_dir_all(&tmp_dir);
     let _ = fs::remove_file(&old_backup);
 
