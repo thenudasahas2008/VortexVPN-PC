@@ -4,7 +4,7 @@ Unicode True
 !include "FileFunc.nsh"
 
 Name "VortexVPN"
-OutFile "C:\Users\ZYROX\Music\VortexVPN Installer\VortexVPN-Setup-1.0.35.exe"
+OutFile "C:\Users\ZYROX\Music\VortexVPN Installer\VortexVPN-Setup-1.0.36.exe"
 InstallDir "$PROGRAMFILES64\VortexVPN"
 InstallDirRegKey HKLM "Software\VortexVPN" "Install_Dir"
 RequestExecutionLevel admin
@@ -13,16 +13,16 @@ SetCompressor /SOLID lzma
 SetCompressorDictSize 32
 
 !define APP_NAME "VortexVPN"
-!define APP_VERSION "1.0.35"
+!define APP_VERSION "1.0.36"
 !define APP_PUBLISHER "ZYROX"
 !define UNINST_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\VortexVPN"
 
-VIProductVersion "1.0.35.0"
+VIProductVersion "1.0.36.0"
 VIAddVersionKey "ProductName" "VortexVPN Setup"
 VIAddVersionKey "CompanyName" "ZYROX"
 VIAddVersionKey "FileDescription" "VortexVPN Windows Installer"
-VIAddVersionKey "FileVersion" "1.0.35.0"
-VIAddVersionKey "ProductVersion" "1.0.35"
+VIAddVersionKey "FileVersion" "1.0.36.0"
+VIAddVersionKey "ProductVersion" "1.0.36"
 VIAddVersionKey "LegalCopyright" "ZYROX"
 
 !define MUI_ICON "C:\Users\ZYROX\Music\VPN APP\src-tauri\icons\icon.ico"

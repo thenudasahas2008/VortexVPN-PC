@@ -112,8 +112,8 @@ fn write_json_atomic<T: serde::Serialize + ?Sized>(path: &Path, val: &T) -> Resu
 pub fn load_settings() -> AppSettings {
     let paths = PortablePaths::get();
     let mut s: AppSettings = read_json_or_default(&paths.settings_file);
-    // Upgrade legacy 1400 / 1500 / 9000 MTU & plain DNS defaults to 4096 Wintun + strict_route=true + DoH for max speed
-    if s.mtu == 1400 || s.mtu == 1500 || s.mtu == 9000 {
+    // Upgrade legacy 1400 / 1500 MTU & plain DNS defaults to 4096 Wintun + strict_route=true + DoH for max speed
+    if s.mtu == 1400 || s.mtu == 1500 {
         s.mtu = 4096;
         s.strict_route = true;
         if matches!(s.dns_preset, crate::models::DnsPreset::Cloudflare) {

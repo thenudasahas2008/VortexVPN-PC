@@ -343,7 +343,7 @@ pub fn build_sing_box_config_with_interface(
     let bypass_domains = normalize_domain_list(&settings.direct_bypass_domains);
 
     let mut route_rules = vec![
-        json!({ "action": "sniff", "timeout": "100ms" }),
+        json!({ "action": "sniff", "timeout": "50ms" }),
         json!({ "protocol": "dns", "action": "hijack-dns" }),
     ];
     if settings.optimize_web_quic {

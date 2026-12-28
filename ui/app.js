@@ -1014,8 +1014,8 @@ async function init() {
         updateOoklaDial(latest.download_mbps, "download");
         $("st-ping").textContent = `${latest.ping_ms.toFixed(1)} ms`;
         $("st-jitter").textContent = `${latest.jitter_ms.toFixed(1)} ms`;
-        $("st-download").textContent = `${latest.download_mbps.toFixed(2)} Mbps`;
-        $("st-upload").textContent = `${latest.upload_mbps.toFixed(2)} Mbps`;
+        $("st-download").textContent = `${latest.download_mbps.toFixed(2)} Mbps (${(latest.download_mbps / 8).toFixed(1)} MB/s)`;
+        $("st-upload").textContent = `${latest.upload_mbps.toFixed(2)} Mbps (${(latest.upload_mbps / 8).toFixed(1)} MB/s)`;
         $("st-exit-info").textContent = `${getActiveServerContext()} • Exit: ${latest.exit_ip} • ${latest.country} • ${latest.isp}`;
       }
       showToast("Speed test complete");
@@ -1432,8 +1432,8 @@ async function init() {
     updateOoklaDial(activeMbps, p.stage);
     if (p.ping_ms > 0) $("st-ping").textContent = `${p.ping_ms.toFixed(1)} ms`;
     if (p.jitter_ms > 0) $("st-jitter").textContent = `${p.jitter_ms.toFixed(1)} ms`;
-    if (p.download_mbps > 0) $("st-download").textContent = `${p.download_mbps.toFixed(2)} Mbps`;
-    if (p.upload_mbps > 0) $("st-upload").textContent = `${p.upload_mbps.toFixed(2)} Mbps`;
+    if (p.download_mbps > 0) $("st-download").textContent = `${p.download_mbps.toFixed(2)} Mbps (${(p.download_mbps / 8).toFixed(1)} MB/s)`;
+    if (p.upload_mbps > 0) $("st-upload").textContent = `${p.upload_mbps.toFixed(2)} Mbps (${(p.upload_mbps / 8).toFixed(1)} MB/s)`;
   });
 
   // Initial Load
