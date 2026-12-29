@@ -279,7 +279,15 @@ pub async fn download_remote_installer(
     }
     let dir = PathBuf::from(dest_dir.trim());
     fs::create_dir_all(&dir).map_err(|e| format!("Failed creating installer dir: {e}"))?;
-    let out_path = dir.join("VortexVPN-Setup-Update.exe");
+    if let Ok(entries) = fs::read_dir(&dir) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe")) {
+                let _ = fs::remove_file(&p);
+            }
+        }
+    }
+    let out_path = dir.join(format!("VortexVPN-Setup-{}.exe", chrono::Utc::now().timestamp_millis()));
 
     let _ = app.emit(
         "vpn://update-progress",

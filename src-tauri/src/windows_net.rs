@@ -649,8 +649,21 @@ pub fn try_acquire_single_instance(wait_for_handoff: bool) -> Option<SingleInsta
 }
 
 pub fn launch_installer_update(installer_path: &str, silent_relaunch: bool) -> Result<(), String> {
+    if !std::path::Path::new(installer_path).exists() {
+        return Err(format!("LOCAL_INSTALLER_MISSING: File not found ({installer_path})"));
+    }
     #[cfg(windows)]
     {
+        if is_elevated() {
+            let mut cmd = Command::new(installer_path);
+            if silent_relaunch {
+                cmd.args(["/S", "/RELAUNCH"]);
+            }
+            if cmd.spawn().is_ok() {
+                return Ok(());
+            }
+        }
+
         use std::ffi::OsStr;
         use std::os::windows::ffi::OsStrExt;
         use windows_sys::Win32::UI::Shell::ShellExecuteW;
@@ -671,9 +684,15 @@ pub fn launch_installer_update(installer_path: &str, silent_relaunch: bool) -> R
                 std::ptr::null(),
                 SW_SHOWNORMAL,
             )
-        };
-        if (res as isize) <= 32 {
-            return Err("Failed starting installer (UAC cancelled or file blocked)".into());
+        } as isize;
+        if res <= 32 {
+            let reason = match res {
+                2 => "LOCAL_INSTALLER_MISSING: Installer file not found",
+                3 => "LOCAL_INSTALLER_MISSING: Installer folder path not found",
+                5 => "UAC prompt cancelled or installer blocked by Windows Security",
+                _ => "UAC cancelled or file blocked",
+            };
+            return Err(format!("Failed starting installer ({reason}, code {res})"));
         }
         Ok(())
     }

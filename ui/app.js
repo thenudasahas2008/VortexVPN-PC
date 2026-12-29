@@ -1323,9 +1323,16 @@ async function init() {
     const popBtn = $("btn-popup-install-update");
     const appBtn = $("btn-apply-app-update");
     showModalUpdateError(null);
-    if (popBtn) { popBtn.disabled = true; popBtn.textContent = "Downloading & Installing..."; }
-    if (appBtn) { appBtn.disabled = true; appBtn.textContent = "Downloading & Installing..."; }
+    if (popBtn) { popBtn.disabled = true; popBtn.textContent = "Preparing Update..."; }
+    if (appBtn) { appBtn.disabled = true; appBtn.textContent = "Preparing Update..."; }
     try {
+      // Refresh latest local/remote paths right before launching so replaced/pruned installers never fail
+      try {
+        lastUpdateInfo = await invoke("check_updates_cmd");
+      } catch (_) {}
+      if (popBtn) popBtn.textContent = "Downloading & Installing...";
+      if (appBtn) appBtn.textContent = "Downloading & Installing...";
+
       const hasMatchingLocal =
         lastUpdateInfo.local_update_available &&
         lastUpdateInfo.local_installer_path &&
@@ -1336,7 +1343,17 @@ async function init() {
         pendingUpdateTotalBytes = Number(lastUpdateInfo.local_installer_size_bytes || 0);
         renderUpdateProgress({ stage: "launching", percent: 100, downloaded_bytes: pendingUpdateTotalBytes, total_bytes: pendingUpdateTotalBytes, speed_mbps: 0 });
         showToast("Launching local installer update & relaunching...");
-        await invoke("apply_local_app_update_cmd", { installerPath: lastUpdateInfo.local_installer_path });
+        try {
+          await invoke("apply_local_app_update_cmd", { installerPath: lastUpdateInfo.local_installer_path });
+        } catch (localErr) {
+          if (String(localErr).includes("LOCAL_INSTALLER_MISSING") && lastUpdateInfo.remote_app_url) {
+            pendingUpdateTotalBytes = Number(lastUpdateInfo.remote_app_size_bytes || 0);
+            renderUpdateProgress({ stage: "connecting", percent: 2, downloaded_bytes: 0, total_bytes: pendingUpdateTotalBytes, speed_mbps: 0 });
+            await invoke("apply_remote_app_update_cmd", { downloadUrl: lastUpdateInfo.remote_app_url });
+          } else {
+            throw localErr;
+          }
+        }
       } else if (lastUpdateInfo.remote_app_available && lastUpdateInfo.remote_app_url) {
         pendingUpdateTotalBytes = Number(lastUpdateInfo.remote_app_size_bytes || 0);
         renderUpdateProgress({ stage: "connecting", percent: 2, downloaded_bytes: 0, total_bytes: pendingUpdateTotalBytes, speed_mbps: 0 });
