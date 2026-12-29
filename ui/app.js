@@ -1143,53 +1143,39 @@ async function init() {
       btn.disabled = true;
       btn.textContent = "Checking...";
       box.className = "site-check-result";
-      box.textContent = "Scanning GitHub Releases, local installer & sing-box releases...";
+      box.textContent = "Checking GitHub Releases for latest version...";
     }
     try {
       const u = await invoke("check_updates_cmd");
       lastUpdateInfo = u;
       const appBtn = $("btn-apply-app-update");
-      const coreBtn = $("btn-update-core");
 
-      let notes = [`App v${u.app_version}`, `Core v${u.core_version}`];
+      let notes = [`App v${u.app_version}`];
       let newerVer = null;
       let newerSizeBytes = 0;
-      if (u.remote_app_available && u.remote_app_url) {
+      const remoteCandidate = u.remote_app_available && u.remote_app_url ? u.remote_app_version : null;
+      const localCandidate = u.local_update_available && u.local_installer_path ? u.local_installer_version : null;
+
+      if (remoteCandidate && (!localCandidate || isVersionAtLeast(remoteCandidate, localCandidate))) {
         newerSizeBytes = Number(u.remote_app_size_bytes || 0);
         const szTag = newerSizeBytes > 0 ? ` (${formatUpdateSize(newerSizeBytes)})` : "";
         appBtn.hidden = false;
-        appBtn.textContent = `Install Update v${u.remote_app_version}${szTag}`;
-        notes.push(`GitHub Release v${u.remote_app_version}${szTag} ready`);
+        appBtn.textContent = `Update to v${u.remote_app_version}${szTag}`;
+        notes.push(`Latest version v${u.remote_app_version}${szTag} available`);
         newerVer = u.remote_app_version;
-      } else if (u.local_update_available && u.local_installer_path) {
+      } else if (localCandidate) {
         newerSizeBytes = Number(u.local_installer_size_bytes || 0);
         const szTag = newerSizeBytes > 0 ? ` (${formatUpdateSize(newerSizeBytes)})` : "";
         appBtn.hidden = false;
-        appBtn.textContent = `Install Update v${u.local_installer_version}${szTag}`;
-        notes.push(`Local setup v${u.local_installer_version}${szTag} ready`);
+        appBtn.textContent = `Update to v${u.local_installer_version}${szTag}`;
+        notes.push(`Latest version v${u.local_installer_version}${szTag} ready`);
         newerVer = u.local_installer_version;
-      } else if (u.local_installer_path) {
-        const localSz = Number(u.local_installer_size_bytes || 0);
-        const szTag = localSz > 0 ? ` (${formatUpdateSize(localSz)})` : "";
-        appBtn.hidden = false;
-        appBtn.textContent = `Reinstall / Repair v${u.local_installer_version}${szTag}`;
-        notes.push(`Local setup v${u.local_installer_version}${szTag} found (up to date)`);
       } else {
         appBtn.hidden = true;
+        notes.push("Up to date (Latest version)");
       }
 
-      if (u.core_update_available && u.latest_core_url) {
-        const coreSz = Number(u.latest_core_size_bytes || 0);
-        const cSzTag = coreSz > 0 ? ` (${formatUpdateSize(coreSz)})` : "";
-        coreBtn.hidden = false;
-        coreBtn.textContent = `Update Core to v${u.latest_core_version}${cSzTag}`;
-        notes.push(`New core v${u.latest_core_version}${cSzTag} available`);
-      } else {
-        coreBtn.hidden = true;
-        if (u.latest_core_version) notes.push(`Core latest (v${u.latest_core_version})`);
-      }
-
-      box.className = `site-check-result ${(u.local_update_available || u.remote_app_available || u.core_update_available) ? "ok" : ""}`;
+      box.className = `site-check-result ${newerVer ? "ok" : ""}`;
       box.textContent = notes.join(" • ");
 
       if (showPopupIfAvailable && newerVer) {
@@ -1375,7 +1361,7 @@ async function init() {
         showToast(errMsg, "err");
       }
       if (popBtn) { popBtn.disabled = false; popBtn.textContent = "Install Update Now"; }
-      if (appBtn) { appBtn.disabled = false; appBtn.textContent = "Install App Update"; }
+      if (appBtn) { appBtn.disabled = false; appBtn.textContent = "Update to Latest"; }
     }
   }
 
@@ -1390,31 +1376,6 @@ async function init() {
   setInterval(() => {
     runUpdateCheck({ silent: true, showPopupIfAvailable: true });
   }, 20 * 60 * 1000);
-
-  $("btn-update-core").addEventListener("click", async () => {
-    if (!lastUpdateInfo?.latest_core_url) return;
-    const btn = $("btn-update-core");
-    const origText = btn.textContent || "Update Core";
-    btn.disabled = true;
-    btn.textContent = "Updating Core...";
-    pendingUpdateTotalBytes = Number(lastUpdateInfo.latest_core_size_bytes || 0);
-    renderUpdateProgress({ stage: "connecting", percent: 2, downloaded_bytes: 0, total_bytes: pendingUpdateTotalBytes, speed_mbps: 0 });
-    try {
-      const msg = await invoke("update_core_engine_cmd", { downloadUrl: lastUpdateInfo.latest_core_url });
-      showToast(msg);
-      $("update-status-box").textContent = msg;
-      btn.hidden = true;
-      state.diagnostics = await invoke("get_diagnostics");
-      renderSettings();
-    } catch (err) {
-      btn.textContent = origText;
-      showToast(String(err), "err");
-    } finally {
-      pendingUpdateTotalBytes = 0;
-      hideUpdateProgress();
-      btn.disabled = false;
-    }
-  });
 
   $("btn-emergency-reset").addEventListener("click", async () => {
     try {

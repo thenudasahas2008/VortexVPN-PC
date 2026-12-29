@@ -4,7 +4,7 @@
 
 ## Download & Install (Windows 10 / 11 64-bit)
 1. Go to the **[Latest Releases Page](https://github.com/thenudasahas2008/VortexVPN-PC/releases/latest)**.
-2. Download **`VortexVPN-Setup-1.0.40.exe`**.
+2. Download **`VortexVPN-Setup-1.0.41.exe`**.
 3. Run the installer, click **Next -> Install**, and launch **VortexVPN** (can be uninstalled cleanly anytime from Windows Control Panel / Settings).
 
 > **Automatic Updates:** VortexVPN PC automatically checks this repository's GitHub Releases on startup and pops up a one-click **Install Update Now** prompt whenever a new version is published. You can also check anytime under **Settings -> Check for Updates**.

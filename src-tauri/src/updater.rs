@@ -130,30 +130,24 @@ pub async fn check_updates(
 
     let client = build_updater_client(12, 15, proxy_port).unwrap_or_default();
 
-    // Check remote GitHub Releases (thenudasahas2008/VortexVPN-PC) & sing-box concurrently
+    // Check remote GitHub Releases (thenudasahas2008/VortexVPN-PC)
     let m_url = if manifest_url.trim().is_empty() {
         "https://api.github.com/repos/thenudasahas2008/VortexVPN-PC/releases/latest"
     } else {
         manifest_url.trim()
     };
 
-    let app_fut = async {
-        if !(m_url.starts_with("http://") || m_url.starts_with("https://")) {
-            return None;
+    let remote_info = if m_url.starts_with("http://") || m_url.starts_with("https://") {
+        match client.get(m_url).send().await {
+            Ok(resp) => match resp.json::<Value>().await {
+                Ok(v) => extract_remote_release_info(&v),
+                Err(_) => None,
+            },
+            Err(_) => None,
         }
-        let resp = client.get(m_url).send().await.ok()?;
-        let v = resp.json::<Value>().await.ok()?;
-        extract_remote_release_info(&v)
+    } else {
+        None
     };
-    let core_fut = async {
-        let resp = client
-            .get("https://api.github.com/repos/SagerNet/sing-box/releases/latest")
-            .send()
-            .await
-            .ok()?;
-        resp.json::<Value>().await.ok()
-    };
-    let (remote_info, core_json) = tokio::join!(app_fut, core_fut);
 
     let mut remote_app_version = None;
     let mut remote_app_url = None;
@@ -168,42 +162,10 @@ pub async fn check_updates(
         release_notes = notes;
     }
 
-    // Check latest official sing-box release
-    let mut latest_core_version = None;
-    let mut latest_core_url = None;
-    let mut latest_core_size_bytes = None;
-    let mut core_update_available = false;
     let cur_core_num = current_core_version
         .split_whitespace()
         .find(|tok| tok.chars().next().is_some_and(|c| c.is_ascii_digit()))
         .unwrap_or(current_core_version);
-
-    if let Some(v) = core_json {
-        if let Some(tag) = v["tag_name"].as_str() {
-            let clean_tag = tag.trim_start_matches(['v', 'V']).to_string();
-            let asset_info = v["assets"]
-                .as_array()
-                .and_then(|arr| {
-                    arr.iter().find_map(|a| {
-                        let n = a["name"].as_str()?;
-                        if n.ends_with("windows-amd64.zip") {
-                            Some((
-                                a["browser_download_url"].as_str().map(|s| s.to_string())?,
-                                a["size"].as_u64(),
-                            ))
-                        } else {
-                            None
-                        }
-                    })
-                });
-            core_update_available = is_newer_version(&clean_tag, cur_core_num);
-            latest_core_version = Some(clean_tag);
-            if let Some((u, sz)) = asset_info {
-                latest_core_url = Some(u);
-                latest_core_size_bytes = sz;
-            }
-        }
-    }
 
     UpdateCheckResult {
         app_version,
@@ -217,10 +179,10 @@ pub async fn check_updates(
         remote_app_size_bytes,
         remote_app_available,
         release_notes,
-        latest_core_version,
-        latest_core_url,
-        latest_core_size_bytes,
-        core_update_available,
+        latest_core_version: None,
+        latest_core_url: None,
+        latest_core_size_bytes: None,
+        core_update_available: false,
     }
 }
 
