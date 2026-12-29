@@ -63,7 +63,7 @@ impl CoreState {
         let http_client = reqwest::Client::builder()
             .no_proxy()
             .pool_max_idle_per_host(2)
-            .timeout(Duration::from_secs(4))
+            .timeout(Duration::from_secs(7))
             .build()
             .unwrap_or_default();
 
@@ -209,9 +209,17 @@ impl CoreState {
                 t.phase = ConnectionPhase::Disconnected;
                 t.kill_switch_active = false;
                 t.tun_interface_up = false;
-                t.last_error = Some(err.clone());
+                t.last_error = if err == "Disconnected by user" {
+                    None
+                } else {
+                    Some(err.clone())
+                };
             }
             self.emit_telemetry(&app).await;
+            if err == "Disconnected by user" {
+                self.push_log(Some(&app), "Connect cancelled cleanly by user").await;
+                return Ok(());
+            }
             self.push_log(Some(&app), format!("Connect failed: {err}")).await;
             return Err(err);
         }
@@ -282,6 +290,9 @@ impl CoreState {
         let preflight = tokio::task::spawn_blocking(move || windows_net::run_connect_preflight(&core_exe_clone))
             .await
             .ok();
+        if !*self.desired_connected.read().await {
+            return Err("Disconnected by user".into());
+        }
         let _ = fs::remove_file(&paths.cache_db_file);
 
         let physical_iface = preflight.as_ref().and_then(|p| p.physical_iface.clone());
@@ -421,6 +432,11 @@ impl CoreState {
         let api_url = format!("http://127.0.0.1:{clash_port}/version");
         let mut ready = false;
         for _ in 0..30 {
+            if !*self.desired_connected.read().await {
+                let _ = child.kill().await;
+                let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
+                return Err("Disconnected by user".into());
+            }
             if let Ok(Some(status)) = child.try_wait() {
                 let tail = read_core_log_tail(12);
                 return Err(format!("sing-box exited early ({status}). {tail}"));
@@ -440,8 +456,12 @@ impl CoreState {
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
 
-        if !ready {
+        if !ready || !*self.desired_connected.read().await {
             let _ = child.kill().await;
+            let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
+            if !*self.desired_connected.read().await {
+                return Err("Disconnected by user".into());
+            }
             let tail = read_core_log_tail(12);
             return Err(format!("Tunnel core timed out initializing. {tail}"));
         }
@@ -500,7 +520,7 @@ impl CoreState {
         let mut guard = self.child.lock().await;
         if let Some(mut c) = guard.take() {
             let _ = c.kill().await;
-            let _ = c.wait().await;
+            let _ = tokio::time::timeout(Duration::from_secs(2), c.wait()).await;
         }
     }
 
@@ -553,7 +573,7 @@ impl CoreState {
     }
 
     pub async fn disconnect(&self, app: Option<&AppHandle>) -> Result<(), String> {
-        let _op_guard = self.connect_op_lock.lock().await;
+        // Cancel any in-flight connect/reconnect immediately so guardian & spawn_tunnel abort cleanly
         *self.desired_connected.write().await = false;
         {
             let mut g = self.session_generation.lock().await;
@@ -562,23 +582,35 @@ impl CoreState {
         {
             let mut t = self.telemetry.write().await;
             t.phase = ConnectionPhase::Disconnecting;
+            t.up_bps = 0;
+            t.down_bps = 0;
         }
         if let Some(a) = app {
             self.emit_telemetry(a).await;
         }
 
         self.stop_process_only().await;
+        let _op_guard =
+            tokio::time::timeout(Duration::from_secs(4), self.connect_op_lock.lock())
+                .await
+                .ok();
+        self.stop_process_only().await;
+
         *self.session_base_down.lock().await = 0;
         *self.session_base_up.lock().await = 0;
         *self.cur_core_down.lock().await = 0;
         *self.cur_core_up.lock().await = 0;
         *self.last_ws_traffic_at.lock().await = None;
         *self.prev_conn_totals.lock().await = None;
-        windows_net::set_vpn_keep_awake(false);
-        windows_net::clear_kill_switch();
+
         let active_mixed = self.active_mixed_port().await;
-        let _ = windows_net::set_system_proxy(false, active_mixed);
-        windows_net::flush_dns();
+        let _ = tokio::task::spawn_blocking(move || {
+            windows_net::set_vpn_keep_awake(false);
+            windows_net::clear_kill_switch();
+            let _ = windows_net::set_system_proxy(false, active_mixed);
+            windows_net::flush_dns();
+        })
+        .await;
 
         {
             let mut t = self.telemetry.write().await;
@@ -729,7 +761,7 @@ impl CoreState {
 
             // Poll active connections every 1s (also drives fallback speed calculation);
             // when traffic is actively flowing, probe proxy delay every 15s (saves VPS load over 24/7 sessions);
-            // when idle, probe every 5s and recover only after 4 consecutive silent failures (~20s).
+            // when idle, probe every 5s and recover only after 8 consecutive silent failures (~40s) so brief VPS/ISP hiccups never thrash the tunnel.
             tick += 1;
             let clash_port = *self.active_clash_port.read().await;
             self.poll_connections(clash_port).await;
@@ -750,7 +782,7 @@ impl CoreState {
                     } else {
                         stale_health_streak += 1;
                         let settings = self.settings.read().await.clone();
-                        if stale_health_streak >= 4 && settings.auto_reconnect {
+                        if stale_health_streak >= 8 && settings.auto_reconnect {
                             stale_health_streak = 0;
                             last_observed_bytes = 0;
                             {
@@ -948,7 +980,7 @@ impl CoreState {
         ];
         for probe in probe_urls {
             let url = format!(
-                "http://127.0.0.1:{clash_port}/proxies/proxy/delay?timeout=3000&url={probe}"
+                "http://127.0.0.1:{clash_port}/proxies/proxy/delay?timeout=5000&url={probe}"
             );
             let resp = self
                 .http_client

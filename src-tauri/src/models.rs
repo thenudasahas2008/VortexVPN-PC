@@ -293,6 +293,7 @@ pub struct ProfilePingResult {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SystemDiagnostics {
+    pub app_version: String,
     pub is_admin: bool,
     pub core_exists: bool,
     pub wintun_exists: bool,

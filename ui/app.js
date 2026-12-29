@@ -417,6 +417,12 @@ function renderSettings() {
   $("set-bypass-domains").value = (s.direct_bypass_domains || []).join("\n");
 
   if (state.diagnostics) {
+    if ($("brand-version-badge") && state.diagnostics.app_version) {
+      $("brand-version-badge").textContent = `v${state.diagnostics.app_version}`;
+    }
+    if ($("update-status-box") && state.diagnostics.app_version && $("update-status-box").textContent.includes("Ready to check GitHub Releases")) {
+      $("update-status-box").textContent = `App v${state.diagnostics.app_version} • Ready to check GitHub Releases.`;
+    }
     $("diag-root").textContent = state.diagnostics.portable_root;
     $("diag-data").textContent = state.diagnostics.data_dir;
     $("diag-core").textContent = state.diagnostics.core_version;

@@ -332,21 +332,25 @@ pub fn apply_kill_switch(server_ips: &[Ipv4Addr]) -> Result<(), String> {
 }
 
 pub fn clear_kill_switch() {
-    let r1 = run_hidden(
+    let _ = run_hidden(
         "netsh",
         &["advfirewall", "firewall", "delete", "rule", &format!("name={KS_RULE_V4}")],
     );
-    let r2 = run_hidden(
+    let _ = run_hidden(
         "netsh",
         &["advfirewall", "firewall", "delete", "rule", &format!("name={KS_RULE_V6}")],
     );
-    if is_elevated() {
-        let ps = if r1.is_err() || r2.is_err() {
-            "Get-NetFirewallRule -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -like 'VortexVPN_KillSwitch_*' -or $_.DisplayName -like 'X-Tunnel-KillSwitch*' } | Remove-NetFirewallRule -ErrorAction SilentlyContinue"
-        } else {
-            "Get-NetFirewallRule -DisplayName 'X-Tunnel-KillSwitch*' -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue"
-        };
-        let _ = run_hidden("powershell", &["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps]);
+    if is_elevated() && kill_switch_rules_present() {
+        let _ = run_hidden(
+            "powershell",
+            &[
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-Command",
+                "Get-NetFirewallRule -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -like 'VortexVPN_KillSwitch_*' -or $_.DisplayName -like 'X-Tunnel-KillSwitch*' } | Remove-NetFirewallRule -ErrorAction SilentlyContinue",
+            ],
+        );
     }
 }
 

@@ -64,6 +64,7 @@ fn collect_diagnostics() -> SystemDiagnostics {
     };
 
     SystemDiagnostics {
+        app_version: env!("CARGO_PKG_VERSION").to_string(),
         is_admin: windows_net::is_elevated(),
         core_exists,
         wintun_exists,
