@@ -362,12 +362,34 @@ impl CoreState {
         fs::write(&paths.active_config_file, &cfg_text)
             .map_err(|e| format!("Failed writing active-config.json: {e}"))?;
 
-        // Validate config with sing-box check before spawning
-        let check = std::process::Command::new(&paths.sing_box_exe)
-            .args(["check", "-c", &paths.active_config_file.to_string_lossy()])
-            .creation_flags(CREATE_NO_WINDOW)
-            .output()
-            .map_err(|e| format!("Failed running sing-box check: {e}"))?;
+        // Validate config with sing-box check before spawning (retry briefly on Windows Defender/handle os error 32)
+        let mut check_res = None;
+        for attempt in 0..8u8 {
+            match std::process::Command::new(&paths.sing_box_exe)
+                .args(["check", "-c", &paths.active_config_file.to_string_lossy()])
+                .creation_flags(CREATE_NO_WINDOW)
+                .output()
+            {
+                Ok(out) => {
+                    check_res = Some(Ok(out));
+                    break;
+                }
+                Err(e) if e.raw_os_error() == Some(32) && attempt < 7 => {
+                    if attempt == 2 {
+                        let _ = std::process::Command::new("taskkill.exe")
+                            .args(["/F", "/IM", "sing-box.exe"])
+                            .creation_flags(CREATE_NO_WINDOW)
+                            .output();
+                    }
+                    tokio::time::sleep(Duration::from_millis(300)).await;
+                }
+                Err(e) => {
+                    check_res = Some(Err(format!("Failed running sing-box check: {e}")));
+                    break;
+                }
+            }
+        }
+        let check = check_res.unwrap_or_else(|| Err("Failed running sing-box check: timeout".into()))?;
         if !check.status.success() {
             let err_txt = strip_ansi_codes(&format!(
                 "{} {}",
@@ -408,25 +430,49 @@ impl CoreState {
 
         // Capture stderr of sing-box to diagnose any unexpected exit without losing core logs
         let stderr_path = paths.data_dir.join("sing-box-stderr.log");
-        let stderr_cfg = fs::File::create(&stderr_path)
-            .map(Stdio::from)
-            .unwrap_or_else(|_| Stdio::null());
 
-        // Start sing-box with ABOVE_NORMAL_PRIORITY_CLASS (0x8000) so Steam/game decompression doesn't starve VPN throughput
-        let mut child = Command::new(&paths.sing_box_exe)
-            .args([
-                "run",
-                "-c",
-                &paths.active_config_file.to_string_lossy(),
-                "-D",
-                &paths.core_dir.to_string_lossy(),
-            ])
-            .env("GOGC", "200")
-            .creation_flags(CREATE_NO_WINDOW | 0x0000_8000)
-            .stdout(Stdio::null())
-            .stderr(stderr_cfg)
-            .spawn()
-            .map_err(|e| format!("Failed starting sing-box.exe: {e}"))?;
+        // Start sing-box with ABOVE_NORMAL_PRIORITY_CLASS (0x8000); retry cleanly if AV/handle briefly locks sing-box.exe (os error 32)
+        let mut child_opt = None;
+        let mut last_spawn_err = String::new();
+        for attempt in 0..10u8 {
+            let stderr_cfg = fs::File::create(&stderr_path)
+                .map(Stdio::from)
+                .unwrap_or_else(|_| Stdio::null());
+            match Command::new(&paths.sing_box_exe)
+                .args([
+                    "run",
+                    "-c",
+                    &paths.active_config_file.to_string_lossy(),
+                    "-D",
+                    &paths.core_dir.to_string_lossy(),
+                ])
+                .env("GOGC", "200")
+                .creation_flags(CREATE_NO_WINDOW | 0x0000_8000)
+                .stdout(Stdio::null())
+                .stderr(stderr_cfg)
+                .spawn()
+            {
+                Ok(c) => {
+                    child_opt = Some(c);
+                    break;
+                }
+                Err(e) if e.raw_os_error() == Some(32) && attempt < 9 => {
+                    last_spawn_err = e.to_string();
+                    if attempt == 2 || attempt == 5 {
+                        let _ = std::process::Command::new("taskkill.exe")
+                            .args(["/F", "/IM", "sing-box.exe"])
+                            .creation_flags(CREATE_NO_WINDOW)
+                            .output();
+                    }
+                    tokio::time::sleep(Duration::from_millis(300)).await;
+                }
+                Err(e) => {
+                    return Err(format!("Failed starting sing-box.exe: {e}"));
+                }
+            }
+        }
+        let mut child = child_opt
+            .ok_or_else(|| format!("Failed starting sing-box.exe: {last_spawn_err}"))?;
 
         // Wait up to 6s for Clash API readiness & verify process stayed alive
         let api_url = format!("http://127.0.0.1:{clash_port}/version");

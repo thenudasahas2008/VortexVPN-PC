@@ -1151,28 +1151,19 @@ async function init() {
       const appBtn = $("btn-apply-app-update");
 
       let notes = [`App v${u.app_version}`];
-      let newerVer = null;
-      let newerSizeBytes = 0;
-      const remoteCandidate = u.remote_app_available && u.remote_app_url ? u.remote_app_version : null;
-      const localCandidate = u.local_update_available && u.local_installer_path ? u.local_installer_version : null;
+      let mut newerVer = null;
+      let mut newerSizeBytes = 0;
 
-      if (remoteCandidate && (!localCandidate || isVersionAtLeast(remoteCandidate, localCandidate))) {
+      if (u.remote_app_available && u.remote_app_url) {
         newerSizeBytes = Number(u.remote_app_size_bytes || 0);
         const szTag = newerSizeBytes > 0 ? ` (${formatUpdateSize(newerSizeBytes)})` : "";
         appBtn.hidden = false;
         appBtn.textContent = `Update to v${u.remote_app_version}${szTag}`;
-        notes.push(`Latest version v${u.remote_app_version}${szTag} available`);
+        notes.push(`GitHub Release v${u.remote_app_version}${szTag} available`);
         newerVer = u.remote_app_version;
-      } else if (localCandidate) {
-        newerSizeBytes = Number(u.local_installer_size_bytes || 0);
-        const szTag = newerSizeBytes > 0 ? ` (${formatUpdateSize(newerSizeBytes)})` : "";
-        appBtn.hidden = false;
-        appBtn.textContent = `Update to v${u.local_installer_version}${szTag}`;
-        notes.push(`Latest version v${u.local_installer_version}${szTag} ready`);
-        newerVer = u.local_installer_version;
       } else {
         appBtn.hidden = true;
-        notes.push("Up to date (Latest version)");
+        notes.push("Up to date (Latest GitHub Release)");
       }
 
       box.className = `site-check-result ${newerVer ? "ok" : ""}`;
@@ -1309,47 +1300,21 @@ async function init() {
     const popBtn = $("btn-popup-install-update");
     const appBtn = $("btn-apply-app-update");
     showModalUpdateError(null);
-    if (popBtn) { popBtn.disabled = true; popBtn.textContent = "Preparing Update..."; }
-    if (appBtn) { appBtn.disabled = true; appBtn.textContent = "Preparing Update..."; }
+    if (popBtn) { popBtn.disabled = true; popBtn.textContent = "Checking GitHub Release..."; }
+    if (appBtn) { appBtn.disabled = true; appBtn.textContent = "Checking GitHub Release..."; }
     try {
-      // Refresh latest local/remote paths right before launching so replaced/pruned installers never fail
       try {
         lastUpdateInfo = await invoke("check_updates_cmd");
       } catch (_) {}
+      if (!lastUpdateInfo?.remote_app_available || !lastUpdateInfo?.remote_app_url) {
+        throw new Error("No newer GitHub Release update is currently available.");
+      }
       if (popBtn) popBtn.textContent = "Downloading & Installing...";
       if (appBtn) appBtn.textContent = "Downloading & Installing...";
 
-      const hasMatchingLocal =
-        lastUpdateInfo.local_update_available &&
-        lastUpdateInfo.local_installer_path &&
-        (!lastUpdateInfo.remote_app_available ||
-          isVersionAtLeast(lastUpdateInfo.local_installer_version, lastUpdateInfo.remote_app_version));
-
-      if (hasMatchingLocal) {
-        pendingUpdateTotalBytes = Number(lastUpdateInfo.local_installer_size_bytes || 0);
-        renderUpdateProgress({ stage: "launching", percent: 100, downloaded_bytes: pendingUpdateTotalBytes, total_bytes: pendingUpdateTotalBytes, speed_mbps: 0 });
-        showToast("Launching local installer update & relaunching...");
-        try {
-          await invoke("apply_local_app_update_cmd", { installerPath: lastUpdateInfo.local_installer_path });
-        } catch (localErr) {
-          if (String(localErr).includes("LOCAL_INSTALLER_MISSING") && lastUpdateInfo.remote_app_url) {
-            pendingUpdateTotalBytes = Number(lastUpdateInfo.remote_app_size_bytes || 0);
-            renderUpdateProgress({ stage: "connecting", percent: 2, downloaded_bytes: 0, total_bytes: pendingUpdateTotalBytes, speed_mbps: 0 });
-            await invoke("apply_remote_app_update_cmd", { downloadUrl: lastUpdateInfo.remote_app_url });
-          } else {
-            throw localErr;
-          }
-        }
-      } else if (lastUpdateInfo.remote_app_available && lastUpdateInfo.remote_app_url) {
-        pendingUpdateTotalBytes = Number(lastUpdateInfo.remote_app_size_bytes || 0);
-        renderUpdateProgress({ stage: "connecting", percent: 2, downloaded_bytes: 0, total_bytes: pendingUpdateTotalBytes, speed_mbps: 0 });
-        await invoke("apply_remote_app_update_cmd", { downloadUrl: lastUpdateInfo.remote_app_url });
-      } else if (lastUpdateInfo.local_installer_path) {
-        pendingUpdateTotalBytes = Number(lastUpdateInfo.local_installer_size_bytes || 0);
-        renderUpdateProgress({ stage: "launching", percent: 100, downloaded_bytes: pendingUpdateTotalBytes, total_bytes: pendingUpdateTotalBytes, speed_mbps: 0 });
-        showToast("Applying installer update & relaunching...");
-        await invoke("apply_local_app_update_cmd", { installerPath: lastUpdateInfo.local_installer_path });
-      }
+      pendingUpdateTotalBytes = Number(lastUpdateInfo.remote_app_size_bytes || 0);
+      renderUpdateProgress({ stage: "connecting", percent: 2, downloaded_bytes: 0, total_bytes: pendingUpdateTotalBytes, speed_mbps: 0 });
+      await invoke("apply_remote_app_update_cmd", { downloadUrl: lastUpdateInfo.remote_app_url });
     } catch (err) {
       pendingUpdateTotalBytes = 0;
       hideUpdateProgress();

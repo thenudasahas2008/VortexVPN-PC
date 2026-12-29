@@ -32,64 +32,6 @@ pub fn is_newer_version(candidate: &str, current: &str) -> bool {
     parse_semver_tuple(candidate) > parse_semver_tuple(current)
 }
 
-fn read_exe_version(path: &Path) -> Option<String> {
-    let p_esc = path.to_string_lossy().replace('\'', "''");
-    let cmd = format!(
-        "(Get-Item -LiteralPath '{p_esc}').VersionInfo.ProductVersion"
-    );
-    let out = Command::new("powershell")
-        .args(["-NoProfile", "-Command", &cmd])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let ver = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    if ver.is_empty() {
-        // Fallback: extract digits from filename like VortexVPN-Setup-1.0.1.exe
-        let fname = path.file_name()?.to_string_lossy();
-        fname
-            .split(['-', '_'])
-            .find(|seg| seg.chars().next().is_some_and(|c| c.is_ascii_digit()))
-            .map(|s| s.trim_end_matches(".exe").to_string())
-    } else {
-        Some(ver)
-    }
-}
-
-fn find_best_local_installer(dir_str: &str) -> Option<(PathBuf, String, u64)> {
-    let dir = PathBuf::from(dir_str.trim());
-    if !dir.is_dir() {
-        return None;
-    }
-    let mut best: Option<(PathBuf, String, u64)> = None;
-    let Ok(entries) = fs::read_dir(&dir) else {
-        return None;
-    };
-    for entry in entries.flatten() {
-        let p = entry.path();
-        if !p.is_file() {
-            continue;
-        }
-        let name = p
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("")
-            .to_lowercase();
-        if name.starts_with("vortexvpn-setup") && name.ends_with(".exe") {
-            let ver = read_exe_version(&p).unwrap_or_else(|| "0.0.0".into());
-            let sz = fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
-            match &best {
-                None => best = Some((p, ver, sz)),
-                Some((_, b_ver, _)) if is_newer_version(&ver, b_ver) => best = Some((p, ver, sz)),
-                _ => {}
-            }
-        }
-    }
-    best
-}
-
 fn build_updater_client(
     connect_secs: u64,
     read_secs: u64,
@@ -108,25 +50,12 @@ fn build_updater_client(
 }
 
 pub async fn check_updates(
-    local_dir: &str,
+    _local_dir: &str,
     manifest_url: &str,
     current_core_version: &str,
     proxy_port: Option<u16>,
 ) -> UpdateCheckResult {
     let app_version = env!("CARGO_PKG_VERSION").to_string();
-    let local_found = find_best_local_installer(local_dir);
-    let (local_installer_path, local_installer_version, local_installer_size_bytes, local_update_available) = match local_found {
-        Some((p, ver, sz)) => {
-            let newer = is_newer_version(&ver, &app_version);
-            (
-                Some(p.to_string_lossy().to_string()),
-                Some(ver),
-                if sz > 0 { Some(sz) } else { None },
-                newer,
-            )
-        }
-        None => (None, None, None, false),
-    };
 
     let client = build_updater_client(12, 15, proxy_port).unwrap_or_default();
 
@@ -170,10 +99,10 @@ pub async fn check_updates(
     UpdateCheckResult {
         app_version,
         core_version: cur_core_num.to_string(),
-        local_installer_path,
-        local_installer_version,
-        local_installer_size_bytes,
-        local_update_available,
+        local_installer_path: None,
+        local_installer_version: None,
+        local_installer_size_bytes: None,
+        local_update_available: false,
         remote_app_version,
         remote_app_url,
         remote_app_size_bytes,
