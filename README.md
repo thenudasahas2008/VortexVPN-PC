@@ -4,7 +4,7 @@
 
 ## Download & Install (Windows 10 / 11 64-bit)
 1. Go to the **[Latest Releases Page](https://github.com/thenudasahas2008/VortexVPN-PC/releases/latest)**.
-2. Download **`VortexVPN-Setup-1.0.42.exe`**.
+2. Download **`VortexVPN-Setup-1.0.43.exe`**.
 3. Run the installer, click **Next -> Install**, and launch **VortexVPN** (can be uninstalled cleanly anytime from Windows Control Panel / Settings).
 
 > **Automatic Updates (GitHub Cloud Only):** VortexVPN PC automatically checks this repository's GitHub Releases on startup and pops up a one-click **Install Update Now** prompt whenever a new version is published. Under **Settings -> Check for Updates**, it downloads and installs strictly from GitHub Releases into `%TEMP%\VortexVPN-Updates`.
@@ -17,7 +17,8 @@
 - **All Protocols Supported:** `VLESS` (Reality / Vision / WS / gRPC / TCP), `VMess`, `Trojan`, `Shadowsocks`, `Hysteria2`, `TUIC`, `WireGuard (.conf)`, `SSH`, raw `sing-box` JSON & Subscription links.
 - **Ookla-Style 270° Speedometer:** Built-in multi-mirror Speed Test (Cloudflare + OVH + HTTP upload fallback) and live 60-second Download/Upload Mbps chart.
 
-## Recent Updates (`v1.0.37` - `v1.0.42`)
+## Recent Updates (`v1.0.37` - `v1.0.43`)
+- **v1.0.43:** Fixed frontend `ui/app.js` startup parse bug (`let mut` typo), added automated JS syntax test in `cargo test`, moved diagnostics/reset off async loop, and stopped premature page-trimming on focus loss for zero-stutter UI responsiveness.
 - **v1.0.42:** Added automatic retry/cleanup on Windows `sing-box.exe` sharing-lock (`os error 32`), switched App Updater strictly to GitHub Releases only (no local folder override).
 - **v1.0.41:** Simplified Updates UI to **Check for Updates** + **Update to vX.Y.Z** only (removed separate Update Core button).
 - **v1.0.40:** Direct elevated installer launch + unique temp installer filenames + pre-launch release refresh.

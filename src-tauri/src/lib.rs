@@ -108,7 +108,9 @@ async fn get_bootstrap_state(core: State<'_, SharedCore>) -> Result<BootstrapPay
     telemetry.process_ram_mb = windows_net::get_process_ram_mb();
     let logs = core.0.logs.read().await.clone();
     let speedtests = storage::load_speedtests();
-    let diagnostics = collect_diagnostics();
+    let diagnostics = tokio::task::spawn_blocking(collect_diagnostics)
+        .await
+        .map_err(|e| format!("Diagnostics error: {e}"))?;
     let core_log_tail = read_core_log_tail(60);
 
     Ok(BootstrapPayload {
@@ -199,6 +201,24 @@ mod tests {
         let mut net_change = base.clone();
         net_change.priority_vpn_domains.push("example.com".into());
         assert!(requires_tunnel_reload(&base, &net_change));
+    }
+
+    #[test]
+    fn frontend_js_has_valid_syntax() {
+        let js_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../ui/app.js");
+        let src = std::fs::read_to_string(&js_path).expect("read ui/app.js");
+        assert!(!src.contains("let mut "), "Invalid Rust-style 'let mut' found in ui/app.js");
+        if let Ok(out) = std::process::Command::new("node")
+            .arg("--check")
+            .arg(&js_path)
+            .output()
+        {
+            assert!(
+                out.status.success(),
+                "node --check failed on ui/app.js: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
     }
 }
 
@@ -851,10 +871,13 @@ pub fn run() {
                         "reset_net" => {
                             tauri::async_runtime::spawn(async move {
                                 let _ = core.disconnect(Some(&app_h)).await;
-                                windows_net::clear_kill_switch();
                                 let port = core.active_mixed_port().await;
-                                let _ = windows_net::set_system_proxy(false, port);
-                                windows_net::flush_dns();
+                                let _ = tokio::task::spawn_blocking(move || {
+                                    windows_net::clear_kill_switch();
+                                    let _ = windows_net::set_system_proxy(false, port);
+                                    windows_net::flush_dns();
+                                })
+                                .await;
                                 update_tray_visuals(&app_h, false, "");
                             });
                         }
@@ -898,39 +921,26 @@ pub fn run() {
         })
         .on_window_event(move |window, event| {
             let core = Arc::clone(&core_for_close);
-            match event {
-                WindowEvent::Focused(false) => {
-                    if core
-                        .settings
-                        .try_read()
-                        .map(|s| s.trim_ram_on_minimize)
-                        .unwrap_or(false)
-                    {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                let (min_to_tray, trim_ram) = core
+                    .settings
+                    .try_read()
+                    .map(|s| (s.minimize_to_tray, s.trim_ram_on_minimize))
+                    .unwrap_or((true, true));
+                if min_to_tray {
+                    api.prevent_close();
+                    let _ = window.hide();
+                    if trim_ram {
                         tauri::async_runtime::spawn_blocking(windows_net::trim_process_memory);
                     }
+                } else {
+                    api.prevent_close();
+                    let app_h = window.app_handle().clone();
+                    tauri::async_runtime::spawn(async move {
+                        let _ = core.disconnect(None).await;
+                        app_h.exit(0);
+                    });
                 }
-                WindowEvent::CloseRequested { api, .. } => {
-                    let (min_to_tray, trim_ram) = core
-                        .settings
-                        .try_read()
-                        .map(|s| (s.minimize_to_tray, s.trim_ram_on_minimize))
-                        .unwrap_or((true, true));
-                    if min_to_tray {
-                        api.prevent_close();
-                        let _ = window.hide();
-                        if trim_ram {
-                            tauri::async_runtime::spawn_blocking(windows_net::trim_process_memory);
-                        }
-                    } else {
-                        api.prevent_close();
-                        let app_h = window.app_handle().clone();
-                        tauri::async_runtime::spawn(async move {
-                            let _ = core.disconnect(None).await;
-                            app_h.exit(0);
-                        });
-                    }
-                }
-                _ => {}
             }
         })
         .run(tauri::generate_context!())

@@ -1151,8 +1151,8 @@ async function init() {
       const appBtn = $("btn-apply-app-update");
 
       let notes = [`App v${u.app_version}`];
-      let mut newerVer = null;
-      let mut newerSizeBytes = 0;
+      let newerVer = null;
+      let newerSizeBytes = 0;
 
       if (u.remote_app_available && u.remote_app_url) {
         newerSizeBytes = Number(u.remote_app_size_bytes || 0);
