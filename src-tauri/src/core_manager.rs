@@ -686,7 +686,7 @@ impl CoreState {
 
         let mut tick: u64 = 0;
         let mut stale_health_streak: u32 = 0;
-        let mut last_observed_bytes: u64 = 0;
+        let mut last_observed_down_bytes: u64 = 0;
         loop {
             tokio::time::sleep(Duration::from_secs(1)).await;
 
@@ -709,7 +709,7 @@ impl CoreState {
 
             if let Some(status_txt) = crash_status {
                 stale_health_streak = 0;
-                last_observed_bytes = 0;
+                last_observed_down_bytes = 0;
                 let settings = self.settings.read().await.clone();
                 if !settings.auto_reconnect {
                     self.push_log(Some(&app), format!("Core stopped ({status_txt}); auto-reconnect is disabled"))
@@ -759,18 +759,18 @@ impl CoreState {
                 continue;
             }
 
-            // Poll active connections every 1s (also drives fallback speed calculation);
-            // when traffic is actively flowing, probe proxy delay every 15s (saves VPS load over 24/7 sessions);
-            // when idle, probe every 5s and recover only after 8 consecutive silent failures (~40s) so brief VPS/ISP hiccups never thrash the tunnel.
+            // Poll active connections every 1s (also drives fallback speed calculation).
+            // Only count DOWNLOAD bytes (actual data returned by the remote server) as proof of life
+            // so upload-only DNS/SYN retry loops (e.g. 0 KB down / 1.7 KB up) never mask a dead tunnel.
             tick += 1;
             let clash_port = *self.active_clash_port.read().await;
             self.poll_connections(clash_port).await;
             if tick % 5 == 0 {
-                let cur_total = *self.cur_core_down.lock().await + *self.cur_core_up.lock().await;
-                let traffic_flowing = cur_total > last_observed_bytes;
-                last_observed_bytes = cur_total;
+                let cur_down = *self.cur_core_down.lock().await;
+                let down_flowing = cur_down > last_observed_down_bytes;
+                last_observed_down_bytes = cur_down;
 
-                if traffic_flowing {
+                if down_flowing {
                     stale_health_streak = 0;
                     if tick % 15 == 0 {
                         let _ = self.poll_proxy_delay(clash_port).await;
@@ -782,9 +782,9 @@ impl CoreState {
                     } else {
                         stale_health_streak += 1;
                         let settings = self.settings.read().await.clone();
-                        if stale_health_streak >= 8 && settings.auto_reconnect {
+                        if stale_health_streak >= 6 && settings.auto_reconnect {
                             stale_health_streak = 0;
-                            last_observed_bytes = 0;
+                            last_observed_down_bytes = 0;
                             {
                                 let mut t = self.telemetry.write().await;
                                 t.phase = ConnectionPhase::Reconnecting;
@@ -980,7 +980,7 @@ impl CoreState {
         ];
         for probe in probe_urls {
             let url = format!(
-                "http://127.0.0.1:{clash_port}/proxies/proxy/delay?timeout=5000&url={probe}"
+                "http://127.0.0.1:{clash_port}/proxies/proxy/delay?timeout=3500&url={probe}"
             );
             let resp = self
                 .http_client
