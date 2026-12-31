@@ -12,6 +12,81 @@ use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+const TRUSTED_RELEASE_API: &str =
+    "https://api.github.com/repos/thenudasahas2008/VortexVPN-PC/releases/latest";
+pub const TRUSTED_RELEASE_PREFIX: &str =
+    "https://github.com/thenudasahas2008/VortexVPN-PC/releases/download/";
+
+pub fn is_trusted_release_url(url: &str) -> bool {
+    let trimmed = url.trim();
+    trimmed.starts_with(TRUSTED_RELEASE_PREFIX)
+        && !trimmed.contains("..")
+        && !trimmed.chars().any(char::is_whitespace)
+}
+
+fn extract_asset_sha256(v: &Value) -> Option<String> {
+    v["assets"].as_array()?.iter().find_map(|a| {
+        let name = a["name"].as_str()?;
+        if !(name.starts_with("VortexVPN-Setup-") && name.ends_with(".exe")) {
+            return None;
+        }
+        let raw = a["digest"].as_str()?.trim();
+        let hex = raw.strip_prefix("sha256:").unwrap_or(raw).trim().to_lowercase();
+        if hex.len() == 64 && hex.chars().all(|c| c.is_ascii_hexdigit()) {
+            Some(hex)
+        } else {
+            None
+        }
+    })
+}
+
+pub async fn fetch_latest_verified_release(
+    proxy_port: Option<u16>,
+) -> Result<(String, String, Option<String>), String> {
+    let client = build_updater_client(12, 15, proxy_port)?;
+    let resp = client
+        .get(TRUSTED_RELEASE_API)
+        .send()
+        .await
+        .map_err(|e| format!("Failed checking GitHub Releases: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("GitHub API HTTP {}", resp.status()));
+    }
+    let v = resp
+        .json::<Value>()
+        .await
+        .map_err(|e| format!("Invalid GitHub API response: {e}"))?;
+    let (ver, dl, _, _) =
+        extract_remote_release_info(&v).ok_or("No valid Windows setup asset in latest release")?;
+    if !is_trusted_release_url(&dl) {
+        return Err("Blocked untrusted release download URL".into());
+    }
+    let sha = extract_asset_sha256(&v);
+    Ok((ver, dl, sha))
+}
+
+fn verify_file_sha256(path: &Path, expected_hex: &str) -> Result<(), String> {
+    let p_esc = path.to_string_lossy().replace('\'', "''");
+    let cmd = format!("(Get-FileHash -LiteralPath '{p_esc}' -Algorithm SHA256).Hash");
+    let out = Command::new("powershell")
+        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &cmd])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map_err(|e| format!("SHA-256 verification error: {e}"))?;
+    if !out.status.success() {
+        return Err("Failed computing SHA-256 hash of downloaded installer".into());
+    }
+    let actual = String::from_utf8_lossy(&out.stdout).trim().to_lowercase();
+    let expected = expected_hex.trim().to_lowercase();
+    if actual != expected {
+        return Err(format!(
+            "Installer integrity check failed (SHA-256 mismatch: expected {}, got {})",
+            &expected[..expected.len().min(12)],
+            &actual[..actual.len().min(12)]
+        ));
+    }
+    Ok(())
+}
 
 pub fn parse_semver_tuple(raw: &str) -> (u32, u32, u32) {
     let cleaned = raw
@@ -164,9 +239,10 @@ pub async fn download_remote_installer(
     url: &str,
     dest_dir: &str,
     proxy_port: Option<u16>,
+    expected_sha256: Option<&str>,
 ) -> Result<String, String> {
-    if !(url.starts_with("http://") || url.starts_with("https://")) {
-        return Err("Invalid installer download URL".into());
+    if !is_trusted_release_url(url) {
+        return Err("Blocked untrusted installer URL (must be official VortexVPN GitHub Release)".into());
     }
     let dir = PathBuf::from(dest_dir.trim());
     fs::create_dir_all(&dir).map_err(|e| format!("Failed creating installer dir: {e}"))?;
@@ -258,6 +334,14 @@ pub async fn download_remote_installer(
     let mut file = fs::File::create(&out_path).map_err(|e| format!("Write error: {e}"))?;
     file.write_all(&buf).map_err(|e| format!("Write error: {e}"))?;
     file.flush().map_err(|e| format!("Flush error: {e}"))?;
+    drop(file);
+
+    if let Some(expected_hex) = expected_sha256 {
+        if let Err(err) = verify_file_sha256(&out_path, expected_hex) {
+            let _ = fs::remove_file(&out_path);
+            return Err(err);
+        }
+    }
 
     let _ = app.emit(
         "vpn://update-progress",
@@ -457,5 +541,26 @@ mod tests {
         );
         assert_eq!(notes.as_deref(), Some("Release notes"));
         assert_eq!(sz, Some(21172468));
+    }
+
+    #[test]
+    fn validates_trusted_github_release_urls_and_sha256_digest() {
+        assert!(is_trusted_release_url(
+            "https://github.com/thenudasahas2008/VortexVPN-PC/releases/download/v1.0.46/VortexVPN-Setup-1.0.46.exe"
+        ));
+        assert!(!is_trusted_release_url("https://evil.example.com/setup.exe"));
+        assert!(!is_trusted_release_url("http://github.com/thenudasahas2008/VortexVPN-PC/releases/download/v1.0.46/VortexVPN-Setup-1.0.46.exe"));
+        assert!(!is_trusted_release_url("https://github.com/thenudasahas2008/VortexVPN-PC/releases/download/../other/VortexVPN-Setup-1.0.46.exe"));
+
+        let payload = serde_json::json!({
+            "assets": [{
+                "name": "VortexVPN-Setup-1.0.46.exe",
+                "digest": "sha256:b92c4609ddcdb27b02cbe94533466828d668acdf6af7ef61ea5894c510880613"
+            }]
+        });
+        assert_eq!(
+            extract_asset_sha256(&payload).as_deref(),
+            Some("b92c4609ddcdb27b02cbe94533466828d668acdf6af7ef61ea5894c510880613")
+        );
     }
 }

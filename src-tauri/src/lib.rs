@@ -546,47 +546,28 @@ async fn check_updates_cmd(core: State<'_, SharedCore>) -> Result<UpdateCheckRes
 }
 
 #[tauri::command]
-async fn apply_local_app_update_cmd(
-    app: AppHandle,
-    core: State<'_, SharedCore>,
-    guard: State<'_, MutexHolder>,
-    installer_path: String,
-) -> Result<(), String> {
-    let active_pid = {
-        let t = core.0.telemetry.read().await;
-        if matches!(
-            t.phase,
-            ConnectionPhase::Connected | ConnectionPhase::Connecting | ConnectionPhase::Reconnecting
-        ) {
-            t.profile_id.clone()
-        } else {
-            None
-        }
-    };
-    windows_net::launch_installer_update(&installer_path, true)?;
-    save_reconnect_marker(active_pid.as_deref());
-    let _ = core.0.disconnect(None).await;
-    if let Ok(mut g) = guard.0.lock() {
-        *g = None;
-    }
-    app.exit(0);
-    Ok(())
-}
-
-#[tauri::command]
 async fn apply_remote_app_update_cmd(
     app: AppHandle,
     core: State<'_, SharedCore>,
     guard: State<'_, MutexHolder>,
-    download_url: String,
+    _download_url: String,
 ) -> Result<(), String> {
     let dest_dir = std::env::temp_dir()
         .join("VortexVPN-Updates")
         .to_string_lossy()
         .to_string();
     let proxy_port = active_proxy_port(&core.0).await;
-    let exe_path =
-        updater::download_remote_installer(&app, &download_url, &dest_dir, proxy_port).await?;
+    // Never trust arbitrary URLs from WebView JS; always re-fetch official release & SHA-256 in Rust
+    let (_ver, verified_url, expected_sha256) =
+        updater::fetch_latest_verified_release(proxy_port).await?;
+    let exe_path = updater::download_remote_installer(
+        &app,
+        &verified_url,
+        &dest_dir,
+        proxy_port,
+        expected_sha256.as_deref(),
+    )
+    .await?;
     let active_pid = {
         let t = core.0.telemetry.read().await;
         if matches!(
@@ -606,54 +587,6 @@ async fn apply_remote_app_update_cmd(
     }
     app.exit(0);
     Ok(())
-}
-
-#[tauri::command]
-async fn update_core_engine_cmd(
-    app: AppHandle,
-    core: State<'_, SharedCore>,
-    download_url: String,
-) -> Result<String, String> {
-    // Keep VPN connected during the entire GitHub download so zero normal data is used
-    let proxy_port = active_proxy_port(&core.0).await;
-    let zip_path = updater::download_core_archive(&app, &download_url, proxy_port).await?;
-
-    let (was_connected, active_pid) = {
-        let t = core.0.telemetry.read().await;
-        (
-            matches!(
-                t.phase,
-                ConnectionPhase::Connected | ConnectionPhase::Connecting | ConnectionPhase::Reconnecting
-            ),
-            t.profile_id.clone(),
-        )
-    };
-    if was_connected {
-        core.0.pause_for_binary_swap(&app).await;
-    }
-    let install_res = tokio::task::spawn_blocking(move || updater::install_downloaded_core_archive(&zip_path))
-        .await
-        .map_err(|e| format!("Core install task failed: {e}"))?;
-
-    if was_connected {
-        if let Some(pid) = active_pid {
-            if core.0.resume_after_binary_swap(&app, pid).await.is_ok() {
-                let name = core
-                    .0
-                    .telemetry
-                    .read()
-                    .await
-                    .profile_name
-                    .clone()
-                    .unwrap_or_else(|| "VPN".into());
-                update_tray_visuals(&app, true, &name);
-            }
-        }
-    }
-
-    let msg = install_res?;
-    core.0.push_log(Some(&app), msg.clone()).await;
-    Ok(msg)
 }
 
 #[tauri::command]
@@ -770,9 +703,7 @@ pub fn run() {
             read_clipboard_cmd,
             write_clipboard_cmd,
             check_updates_cmd,
-            apply_local_app_update_cmd,
             apply_remote_app_update_cmd,
-            update_core_engine_cmd,
             get_active_connections,
             get_logs,
             emergency_reset_network,

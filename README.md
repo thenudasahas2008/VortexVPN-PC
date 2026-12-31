@@ -4,7 +4,7 @@
 
 ## Download & Install (Windows 10 / 11 64-bit)
 1. Go to the **[Latest Releases Page](https://github.com/thenudasahas2008/VortexVPN-PC/releases/latest)**.
-2. Download **`VortexVPN-Setup-1.0.46.exe`**.
+2. Download **`VortexVPN-Setup-1.0.47.exe`**.
 3. Run the installer, click **Next -> Install**, and launch **VortexVPN** (can be uninstalled cleanly anytime from Windows Control Panel / Settings).
 
 > **Automatic Updates (GitHub Cloud Only):** VortexVPN PC automatically checks this repository's GitHub Releases on startup and pops up a one-click **Install Update Now** prompt whenever a new version is published. Under **Settings -> Check for Updates**, it downloads and installs strictly from GitHub Releases into `%TEMP%\VortexVPN-Updates`.
@@ -17,7 +17,8 @@
 - **All Protocols Supported:** `VLESS` (Reality / Vision / WS / gRPC / TCP), `VMess`, `Trojan`, `Shadowsocks`, `Hysteria2`, `TUIC`, `WireGuard (.conf)`, `SSH`, raw `sing-box` JSON & Subscription links.
 - **Ookla-Style 270° Speedometer:** Built-in multi-mirror Speed Test (Cloudflare + OVH + HTTP upload fallback) and live 60-second Download/Upload Mbps chart.
 
-## Recent Updates (`v1.0.37` - `v1.0.46`)
+## Recent Updates (`v1.0.37` - `v1.0.47`)
+- **v1.0.47:** Security hardening - strict official GitHub HTTPS URL allowlist, mandatory SHA-256 integrity verification on downloaded updates, `%TEMP%\VortexVPN-Updates` installer path lock, and removal of unused legacy update IPC commands.
 - **v1.0.46:** Replaced text `Del` button on Config cards with a clean Trash SVG icon button.
 - **v1.0.45:** Fixed Dashboard hero CSS Grid layout (`minmax(0, ...)` + responsive stacking below `1020px`) so long server names in the dropdown never squish Connected status or Session Time/Ping metrics.
 - **v1.0.44:** Added one-click **Copy** button on Dashboard and Config cards to copy shareable config links (`vless://`, `trojan://`, `ss://`, etc., including tuned edits) straight to clipboard.

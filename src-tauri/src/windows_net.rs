@@ -649,8 +649,21 @@ pub fn try_acquire_single_instance(wait_for_handoff: bool) -> Option<SingleInsta
 }
 
 pub fn launch_installer_update(installer_path: &str, silent_relaunch: bool) -> Result<(), String> {
-    if !std::path::Path::new(installer_path).exists() {
+    let target = std::path::Path::new(installer_path);
+    if !target.exists() {
         return Err(format!("LOCAL_INSTALLER_MISSING: File not found ({installer_path})"));
+    }
+    let expected_dir = std::env::temp_dir().join("VortexVPN-Updates");
+    let canon_target = std::fs::canonicalize(target)
+        .map_err(|_| "Blocked installer path validation error".to_string())?;
+    let canon_dir = std::fs::canonicalize(&expected_dir)
+        .map_err(|_| "Blocked installer outside update cache directory".to_string())?;
+    if !canon_target.starts_with(&canon_dir)
+        || !canon_target
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("exe"))
+    {
+        return Err("Blocked untrusted installer path outside %TEMP%\\VortexVPN-Updates".into());
     }
     #[cfg(windows)]
     {
