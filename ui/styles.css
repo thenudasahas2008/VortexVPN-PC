@@ -472,7 +472,7 @@ button.status-chip {
 /* Dashboard Hero */
 .dash-hero {
   display: grid;
-  grid-template-columns: 1.35fr 1fr;
+  grid-template-columns: minmax(340px, 1.35fr) minmax(0, 1fr);
   gap: 20px;
   align-items: center;
   padding: 20px;
@@ -590,6 +590,8 @@ button.status-chip {
   border-radius: 999px;
   font-size: 12px;
   font-weight: 700;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 .badge-dot {
   width: 7px;
@@ -639,7 +641,7 @@ button.status-chip {
 
 .hero-meta-grid {
   display: grid;
-  grid-template-columns: 0.9fr 1.45fr 0.8fr 0.9fr;
+  grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.4fr) minmax(0, 0.8fr) minmax(0, 0.95fr);
   gap: 10px;
   padding-top: 10px;
   border-top: 1px solid var(--border-subtle);
@@ -670,17 +672,43 @@ button.status-chip {
   display: flex;
   flex-direction: column;
   gap: 12px;
+  min-width: 0;
+  overflow: hidden;
   padding-inline-start: 18px;
   border-left: 1px solid var(--border-subtle);
 }
 
 .inline-select-row {
   display: flex;
+  align-items: center;
   gap: 8px;
+  min-width: 0;
+  width: 100%;
 }
 .inline-select-row select {
-  flex: 1;
+  flex: 1 1 0%;
+  width: 100%;
   min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.inline-select-row button {
+  flex-shrink: 0;
+}
+
+@media (max-width: 1020px) {
+  .dash-hero {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 16px;
+  }
+  .hero-right {
+    padding-inline-start: 0;
+    padding-top: 14px;
+    border-left: none;
+    border-top: 1px solid var(--border-subtle);
+  }
 }
 
 .shield-toggles {
