@@ -385,7 +385,9 @@ function renderProfiles() {
           <button type="button" class="${btnClass}" data-act="connect" data-id="${p.id}" ${isBusy ? "disabled" : ""}>${btnLabel}</button>
           <button type="button" class="btn-secondary btn-sm" data-act="copy" data-id="${p.id}" title="Copy config link to share">Copy</button>
           <button type="button" class="btn-secondary btn-sm" data-act="edit" data-id="${p.id}">Tune</button>
-          <button type="button" class="btn-danger btn-sm" data-act="delete" data-id="${p.id}">Del</button>
+          <button type="button" class="btn-danger btn-sm btn-icon" data-act="delete" data-id="${p.id}" aria-label="Delete config" title="Delete config">
+            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5.5 2.5h5M2.5 4h11M12 4l-.6 8.2a1.2 1.2 0 0 1-1.2 1.1H5.8a1.2 1.2 0 0 1-1.2-1.1L4 4m2.5 2.5v4m3-4v4" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>
+          </button>
         </div>
       </article>`;
     })

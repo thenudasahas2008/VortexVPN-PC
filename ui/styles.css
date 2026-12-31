@@ -970,6 +970,16 @@ input[type="checkbox"][switch]:checked::after {
   padding: 0 10px;
   font-size: 12px;
 }
+.btn-icon {
+  padding: 0 7px;
+  min-width: 30px;
+}
+.btn-icon svg {
+  width: 14px;
+  height: 14px;
+  display: block;
+  pointer-events: none;
+}
 .btn-primary {
   background: linear-gradient(135deg, var(--btn-grad-1), var(--btn-grad-2));
   color: #ffffff;
