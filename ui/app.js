@@ -383,6 +383,7 @@ function renderProfiles() {
         <div class="profile-actions">
           <span class="ping-pill ${pingClass}" data-ping-pill="${p.id}">${pingTxt}</span>
           <button type="button" class="${btnClass}" data-act="connect" data-id="${p.id}" ${isBusy ? "disabled" : ""}>${btnLabel}</button>
+          <button type="button" class="btn-secondary btn-sm" data-act="copy" data-id="${p.id}" title="Copy config link to share">Copy</button>
           <button type="button" class="btn-secondary btn-sm" data-act="edit" data-id="${p.id}">Tune</button>
           <button type="button" class="btn-danger btn-sm" data-act="delete" data-id="${p.id}">Del</button>
         </div>
@@ -569,6 +570,44 @@ async function persistSettingsFromObject(nextSettings, toastText = "Settings sav
   }
 }
 
+function formatProfileShareText(p) {
+  if (!p) return "";
+  const raw = String(p.raw_uri || "").trim();
+  const schemeMatch = raw.match(/^([a-z0-9+.-]+):\/\//i);
+  if (!schemeMatch) return raw;
+  const scheme = schemeMatch[1].toLowerCase();
+  if (scheme === "ss") {
+    const base = raw.split("#")[0];
+    return `${base}#${encodeURIComponent(p.name || "Shadowsocks")}`;
+  }
+  if (!["vless", "trojan", "hysteria2", "hy2", "tuic", "ssh"].includes(scheme)) {
+    return raw;
+  }
+  try {
+    const rest = raw.slice(schemeMatch[0].length).split("#")[0];
+    const atIdx = rest.indexOf("@");
+    const userInfo = atIdx >= 0 ? rest.slice(0, atIdx) : "";
+    const afterAt = atIdx >= 0 ? rest.slice(atIdx + 1) : rest;
+    const qIdx = afterAt.indexOf("?");
+    const params = new URLSearchParams(qIdx >= 0 ? afterAt.slice(qIdx + 1) : "");
+    if (p.sni) params.set("sni", p.sni); else params.delete("sni");
+    if (p.host_header) params.set("host", p.host_header); else params.delete("host");
+    if (p.transport && p.transport !== "tcp") params.set("type", p.transport);
+    if (p.path) {
+      if (p.transport === "grpc") params.set("serviceName", p.path);
+      else params.set("path", p.path);
+    }
+    if (p.utls_fingerprint && p.utls_fingerprint !== "none") params.set("fp", p.utls_fingerprint);
+    if (p.allow_insecure) params.set("allowInsecure", "1");
+    const hostVal = p.server.includes(":") && !p.server.startsWith("[") ? `[${p.server}]` : p.server;
+    const authPrefix = userInfo ? `${userInfo}@` : "";
+    const qStr = params.toString();
+    return `${scheme}://${authPrefix}${hostVal}:${p.port}${qStr ? `?${qStr}` : ""}#${encodeURIComponent(p.name || "VortexVPN")}`;
+  } catch (_) {
+    return raw;
+  }
+}
+
 function openEditDialog(profileId) {
   const p = state.profiles.find((x) => x.id === profileId);
   if (!p) return;
@@ -715,6 +754,20 @@ async function init() {
 
   // Dashboard Actions
   $("btn-power").addEventListener("click", () => handleConnectToggle());
+  $("btn-quick-copy")?.addEventListener("click", async () => {
+    const pid = state.telemetry?.profile_id || $("quick-profile-select").value || state.settings?.selected_profile_id;
+    const p = state.profiles.find((x) => x.id === pid);
+    if (!p) {
+      showToast("No config selected to copy", "err");
+      return;
+    }
+    try {
+      await invoke("write_clipboard_cmd", { text: formatProfileShareText(p) });
+      showToast(`Copied '${p.name}' config link`);
+    } catch (err) {
+      showToast(String(err), "err");
+    }
+  });
   $("btn-quick-add").addEventListener("click", () => {
     $("imp-text").value = "";
     $("dlg-import").showModal();
@@ -878,6 +931,13 @@ async function init() {
     const id = btn.dataset.id;
     if (act === "connect") {
       handleConnectToggle(id);
+    } else if (act === "copy") {
+      const p = state.profiles.find((x) => x.id === id);
+      if (p) {
+        invoke("write_clipboard_cmd", { text: formatProfileShareText(p) })
+          .then(() => showToast(`Copied '${p.name}' config link`))
+          .catch((err) => showToast(String(err), "err"));
+      }
     } else if (act === "edit") {
       openEditDialog(id);
     } else if (act === "delete") {
